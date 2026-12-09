@@ -70,7 +70,7 @@ All paths start with `/api/v1`. The bodies are JSON (UTF-8), except the content 
 
 | Client | Method |
 | --- | --- |
-| People (client, `keepctl`) | `POST /api/v1/session` with a user name and password, or OpenID Connect in a later phase. The answer is a session token for the `Authorization: Bearer` header. |
+| People (client, `keepctl`) | In K1, an admin makes a token for each person with `keepd --create-token`. Phase K2 adds `POST /api/v1/session` with a user name and password, and OpenID Connect comes later. The answer is a session token for the `Authorization: Bearer` header. |
 | Hosts (engines, station server) | A host token: a random 256-bit value that an admin makes for a host. Keep keeps only its hash. An admin can revoke it. |
 
 | Role | Can do |
@@ -167,7 +167,7 @@ The desktop client `keep` uses `dc_ui` and the HTTPS API only. It has these view
 | Uploads | Drop files on the window to upload them. A progress bar for each file. |
 | Jobs | Running and recent jobs, with progress and the result. Buttons to start a scan, a hash check or a clean-up. |
 
-`keepctl` gives the same operations as text commands, for example `keepctl storages`, `keepctl scan <storage>`, `keepctl upload <file>` and `keepctl resolve --host <uuid> <file id>`.
+`keepctl` gives the same operations as text commands, for example `keepctl storages`, `keepctl scan <storage>`, `keepctl upload <file>` and `keepctl resolve <host id> <file id>`.
 
 ## 7 Performance
 
@@ -175,11 +175,11 @@ Keep follows the performance policy of the project: the hot paths have Google Be
 
 | Path | Benchmark | Target |
 | --- | --- | --- |
-| Asset query with search and a page of 100 | `keep_api_bench` | < 5 ms with 100,000 assets on SQLite |
-| `POST /resolve` of 500 files | `keep_api_bench` | < 5 ms |
-| Download throughput | `keepd_bench` | the disk or network speed, with a constant memory use (no whole-file buffers) |
-| BLAKE3 hash | `keepd_bench` | > 1 GB/s on one core with SIMD |
-| Scan compare of 100,000 files | `keepd_bench` | < 10 s on a local SSD without hashes |
+| Asset query with search and a page of 100 | `keep_server_bench` | < 5 ms with 100,000 assets on SQLite |
+| `POST /resolve` of 500 files | `keep_server_bench` | < 5 ms |
+| Download throughput | `keep_server_bench` | the disk or network speed, with a constant memory use (no whole-file buffers) |
+| BLAKE3 hash | `keep_server_bench` | > 1 GB/s on one core with SIMD |
+| Scan compare of 100,000 files | `keep_server_bench` | < 10 s on a local SSD without hashes |
 
 ## 8 Repository layout
 
@@ -199,13 +199,13 @@ keep/
 
 | Phase | Contents | Needs |
 | --- | --- | --- |
-| K1 | Project set-up (submodule, presets, CI with caches and benchmarks), `keepd` with authentication, the query API, `POST /resolve`, downloads with ranges, `check-mounts`, `keepctl` for queries | core phase A1, the HTTP library decision |
+| K1 | Project set-up (submodule, presets, CI with caches and benchmarks), `keepd` with authentication, the query API, `POST /resolve`, downloads with ranges, `check-mounts`, `keepctl` for queries | core phase A1 |
 | K2 | Uploads (tus), the `scan` and `hash` jobs, the job table | core phase A2 (scan, BLAKE3) |
 | K3 | Copy plans, copies, downloads to engine caches, eviction, clean-up | core phase A3 |
 | K4 | The desktop client, `convert` jobs for house and proxy files, the container image | `dc_ui` widgets, `dc_media` video encode |
 
 ## 10 Open points
 
-1. The HTTP library. A decision is pending: cpp-httplib is the recommendation.
+1. The HTTP library: decided. Keep uses Drogon (MIT) for the server and for the HTTP client of `keepctl`. The handlers in `libs/keep_server` do not use Drogon, so the tests and the benchmarks run without HTTP. When the station server needs an HTTP server, the Drogon parts can move to a core library `dc_server`. The HTTP client of `dc_net` in core stays on libcurl.
 2. Users: Keep has its own users in K1. When the station server has users and OpenID Connect, Keep uses the same accounts.
 3. A web client: the station plan has a web front end. It can use the Keep API for its library views, so that Keep needs no web client of its own.

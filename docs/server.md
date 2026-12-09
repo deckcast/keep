@@ -1,0 +1,86 @@
+# keepd: installation and settings
+
+`keepd` is the Keep server. This document tells how to configure and start it. The API is in [api.md](api.md).
+
+## 1 Build
+
+1. Get the submodule: `git submodule update --init --recursive`.
+2. Configure with a preset. With vcpkg: `cmake --preset linux-gcc`. Without vcpkg, install Drogon (`libdrogon-dev` on Debian and Ubuntu) and use `cmake --preset dev`.
+3. Build: `cmake --build --preset linux-gcc`.
+
+The build makes `server/keepd` and `cli/keepctl`. Set `KEEP_BUILD_SERVER=OFF` to build only the libraries and their tests, without Drogon.
+
+## 2 Settings
+
+`keepd --config FILE` reads the settings from `FILE`. Without `--config`, `keepd` reads `keepd.json` in the system settings folder of DeckCast, if the file exists. Otherwise it uses the defaults.
+
+```json
+{
+  "listen": "0.0.0.0",
+  "port": 8640,
+  "tls": {"cert": "/etc/deckcast/keep.crt", "key": "/etc/deckcast/keep.key"},
+  "database": "/etc/deckcast/database.json",
+  "workers": 8,
+  "io_threads": 0,
+  "host_name": "NAS 1",
+  "check_mounts_seconds": 60,
+  "max_body_bytes": 1048576
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `listen` | `127.0.0.1` | The address to listen on. |
+| `port` | `8640` | The TCP port. |
+| `tls` | none | The certificate and the private key, as PEM files. Without `tls`, `keepd` uses plain HTTP. |
+| `allow_plain_http` | `false` | Permits plain HTTP on an address that is not loopback. Use it only when a TLS proxy is in front of `keepd`. |
+| `database` | none | The database profile file of core (`dc_db`). Without it, `keepd` uses the default profile search of core. |
+| `workers` | `8` | The number of database connections and worker threads. |
+| `io_threads` | `0` | The number of HTTP threads. `0` gives one thread for each CPU. |
+| `host_name` | the computer name | The name of the Keep host in the database. |
+| `check_mounts_seconds` | `60` | The time between two mount checks: 5 to 86400. |
+| `max_body_bytes` | `1048576` | The largest request body. |
+
+An unknown key is an error, so that `keepd` does not ignore a spelling mistake.
+
+**Warning:** Without TLS, tokens cross the network as plain text. `keepd` does not start with plain HTTP on an address that is not loopback, unless `allow_plain_http` is `true`.
+
+## 3 Host identity
+
+`keepd` is a host in the asset database. It gets its UUID from `DECKCAST_HOST_ID`, or from `host.json` in the system settings folder, or from `host.json` in the user data folder. See the host identity in `docs/specs/asset-storage.md` of core. At each start, `keepd` adds its host, or updates the name of its host.
+
+For a service that runs as a system account, write `host.json` in the system settings folder before the first start. Then the UUID does not change when the account changes.
+
+## 4 Tokens
+
+Make the first admin token on the Keep computer:
+
+```sh
+keepd --config /etc/deckcast/keepd.json --create-token "Admin" --role admin
+```
+
+`keepd` writes the token on the standard output and stops. The database keeps only the hash, so you cannot see the token again. Make a token for each engine with the `host` role and its host ID:
+
+```sh
+keepd --config /etc/deckcast/keepd.json --create-token "Engine 1" --role host --host 7
+```
+
+## 5 Start
+
+```sh
+keepd --config /etc/deckcast/keepd.json
+```
+
+At the start, `keepd`:
+
+1. Reads and checks the settings.
+2. Opens the database and installs or updates the schema of the modules `assets` and `keep`.
+3. Adds or updates its host.
+4. Listens on the address and the port.
+5. Checks its mounts, then checks them again each `check_mounts_seconds`.
+
+The HTTP threads only read requests and send responses. The database operations run on the worker threads. Each worker uses its own database connection from a pool. When a request changes a storage or a mount, all connections read the mounts again before their next request.
+
+## 6 Benchmarks
+
+`keep_server_bench` measures the handlers without HTTP on a library of 2000 tracks: the token check, an asset page, `POST /resolve` of 1, 100 and 1000 files, and the plan of a download. CI runs it on each pull request and compares the result with `main`.

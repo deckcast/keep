@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 The DeckCast authors
+
+/// @file
+/// keepd: the DeckCast Keep server. See docs/server.md.
+
+#include <deckcast/assets/identity.hpp>
+#include <deckcast/assets/store.hpp>
+#include <deckcast/base/folders.hpp>
+#include <deckcast/base/path.hpp>
+#include <deckcast/db/profile.hpp>
+#include <deckcast/keep/pool.hpp>
+#include <deckcast/keep/service.hpp>
+#include <deckcast/keep/settings.hpp>
+#include <deckcast/keep/tokens.hpp>
+
+#include <drogon/drogon.h>
+
+#include <charconv>
+#include <chrono>
+#include <cstdio>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "http.hpp"
+
+namespace {
+
+using namespace dc;
+
+/// The command line of keepd.
+struct Options {
+    std::optional<std::filesystem::path> config;  ///< --config FILE.
+    std::optional<std::string> token_name;        ///< --create-token NAME.
+    keep::Role token_role{keep::Role::reader};    ///< --role ROLE.
+    std::optional<assets::HostId> token_host;     ///< --host ID.
+    bool help{false};                             ///< --help.
+};
+
+/// Prints the usage text.
+void print_usage() {
+    std::puts(
+        "Usage: keepd [--config FILE]\n"
+        "       keepd [--config FILE] --create-token NAME --role reader|editor|admin|host [--host ID]\n"
+        "\n"
+        "Without --config, keepd reads keepd.json in the system settings folder when it exists.\n"
+        "--create-token writes a new token to the standard output and stops. Keep the token secret:\n"
+        "the database keeps only its hash.");
+}
+
+/// Reads the command line. Gives an error for an unknown or incomplete option.
+Result<Options> parse_options(const std::vector<std::string_view>& args) {
+    Options o;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string_view arg = args[i];
+        const bool has_value = i + 1 < args.size();
+        if (arg == "--help" || arg == "-h") {
+            o.help = true;
+        } else if (arg == "--config" && has_value) {
+            o.config = path_from_utf8(args[++i]);
+        } else if (arg == "--create-token" && has_value) {
+            o.token_name = std::string(args[++i]);
+        } else if (arg == "--role" && has_value) {
+            auto role = keep::parse_role(args[++i]);
+            if (!role) {
+                return role.error();
+            }
+            o.token_role = role.value();
+        } else if (arg == "--host" && has_value) {
+            const std::string_view text = args[++i];
+            assets::HostId host = 0;
+            const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), host);
+            if (ec != std::errc{} || end != text.data() + text.size() || host <= 0) {
+                return Error{ErrorCode::invalid_argument, "--host needs a host ID."};
+            }
+            o.token_host = host;
+        } else {
+            return Error{ErrorCode::invalid_argument, "Unknown or incomplete option: " + std::string(arg)};
+        }
+    }
+    return o;
+}
+
+/// Reads the settings from --config, or from keepd.json in the system settings folder, or gives
+/// the defaults.
+Result<keep::ServerSettings> read_settings(const Options& options) {
+    if (options.config) {
+        return keep::load_settings(*options.config);
+    }
+    const auto file = system_settings_folder() / "keepd.json";
+    std::error_code ec;
+    if (std::filesystem::exists(file, ec)) {
+        return keep::load_settings(file);
+    }
+    return keep::ServerSettings{};
+}
+
+/// Reads the database profile of the settings, or finds the default profile.
+Result<db::Config> database_config(const keep::ServerSettings& settings) {
+    auto profile = settings.database.empty() ? db::find_profile() : db::load_profile(settings.database);
+    if (!profile) {
+        return profile.error();
+    }
+    return db::resolve(profile.value());
+}
+
+/// Gives the time in ms since 1970.
+std::int64_t now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+/// Prints an error and gives the exit code 1.
+int fail(std::string_view what, const Error& error) {
+    std::fprintf(stderr, "keepd: %.*s: %s\n", static_cast<int>(what.size()), what.data(), error.message.c_str());
+    return 1;
+}
+
+/// Starts keepd: settings, database, host identity, then the HTTP server.
+int run(const Options& options) {
+    auto settings = read_settings(options);
+    if (!settings) {
+        return fail("settings", settings.error());
+    }
+    if (auto checked = keep::check_settings(settings.value()); !checked) {
+        return fail("settings", checked.error());
+    }
+    auto config = database_config(settings.value());
+    if (!config) {
+        return fail("database profile", config.error());
+    }
+    const db::Config db_config = config.value();
+    auto pool = keep::StorePool::create([db_config] { return assets::AssetStore::open(db_config, "keepd"); },
+                                        settings.value().workers);
+    if (!pool) {
+        return fail("database", pool.error());
+    }
+
+    std::string host_uuid;
+    assets::HostId self = 0;
+    {
+        auto lease = pool.value()->acquire();
+        if (!lease) {
+            return fail("database", lease.error());
+        }
+        auto& store = *lease.value();
+        if (auto schema = keep::install_keep_schema(store.connection()); !schema) {
+            return fail("schema", schema.error());
+        }
+        if (options.token_name) {
+            auto token =
+                keep::create_token(store.connection(), *options.token_name, options.token_role, options.token_host);
+            if (!token) {
+                return fail("token", token.error());
+            }
+            std::puts(token.value().c_str());
+            return 0;
+        }
+        auto identity = assets::load_host_identity();
+        if (!identity) {
+            return fail("host identity", identity.error());
+        }
+        host_uuid = identity.value().uuid;
+        const std::string name =
+            settings.value().host_name.empty() ? identity.value().name : settings.value().host_name;
+        auto registered = store.register_host(assets::Host{0, host_uuid, name, "keep", now_ms()});
+        if (!registered) {
+            return fail("host", registered.error());
+        }
+        self = registered.value();
+    }
+
+    keep::Service service(*pool.value(), self, host_uuid);
+    trantor::ConcurrentTaskQueue workers(settings.value().workers, "keep-workers");
+    keep::server::register_routes(service, workers);
+
+    const auto& s = settings.value();
+    auto& app = drogon::app();
+    const bool tls = !s.tls_cert.empty();
+    app.addListener(s.listen, s.port, tls, path_to_utf8(s.tls_cert), path_to_utf8(s.tls_key));
+    app.setThreadNum(s.io_threads);
+    app.setClientMaxBodySize(static_cast<std::size_t>(s.max_body_bytes));
+    app.setServerHeaderField("keepd");
+    // The first mount check runs when the event loop starts; then each check_mounts_seconds.
+    app.getLoop()->queueInLoop(
+        [&service, &workers] { workers.runTaskInQueue([&service] { (void)service.check_mounts(); }); });
+    app.getLoop()->runEvery(static_cast<double>(s.check_mounts_seconds), [&service, &workers] {
+        workers.runTaskInQueue([&service] { (void)service.check_mounts(); });
+    });
+    if (!tls && !keep::is_loopback(s.listen)) {
+        LOG_WARN << "keepd listens without TLS (allow_plain_http). A TLS proxy must be in front of keepd.";
+    }
+    LOG_INFO << "keepd listens on " << s.listen << ":" << s.port << " as host " << self << " (" << host_uuid << ")";
+    app.run();
+    workers.stop();
+    return 0;
+}
+
+}  // namespace
+
+/// Reads the command line and runs keepd.
+int main(int argc, char** argv) {
+    std::vector<std::string_view> args(argv + 1, argv + argc);
+    auto options = parse_options(args);
+    if (!options) {
+        std::fprintf(stderr, "keepd: %s\n", options.error().message.c_str());
+        print_usage();
+        return 2;
+    }
+    if (options.value().help) {
+        print_usage();
+        return 0;
+    }
+    return run(options.value());
+}

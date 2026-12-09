@@ -45,8 +45,19 @@ constexpr const char* usage =
 
 /// Reads an environment variable, or gives an empty text.
 std::string environment(const char* name) {
+#if defined(_MSC_VER)
+    char* buffer = nullptr;
+    std::size_t size = 0;
+    if (_dupenv_s(&buffer, &size, name) != 0 || buffer == nullptr) {
+        return {};
+    }
+    std::string value(buffer);
+    std::free(buffer);
+    return value;
+#else
     const char* value = std::getenv(name);  // NOLINT(concurrency-mt-unsafe): keepctl has one thread here.
     return value != nullptr ? std::string(value) : std::string();
+#endif
 }
 
 /// Percent-encodes a query value.

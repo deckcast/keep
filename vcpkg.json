@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "deckcast-keep",
+  "version": "0.1.0",
+  "description": "DeckCast Keep: asset server and management client",
+  "license": "GPL-3.0-or-later",
+  "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
+  "dependencies": [
+    "nlohmann-json",
+    "benchmark",
+    "gtest",
+    {
+      "name": "sqlite3",
+      "features": [
+        "fts5"
+      ]
+    },
+    "openssl",
+    {
+      "name": "drogon",
+      "default-features": false
+    }
+  ]
+}

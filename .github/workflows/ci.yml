@@ -1,0 +1,424 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Builds Keep with core (the external/core submodule) and runs the unit tests on every supported platform.
+# The cache rules are the same as in core. The FetchContent key also hashes the dependency files of core,
+# so a new core pin with new dependencies makes a new entry.
+#
+# Caches. GitHub keeps at most 10 GB of caches for the repository and removes the least recently
+# used entries first. A pull request can restore the entries of main and of its own branch, but
+# not the entries of other pull requests. Thus:
+# - Only pushes to main save the large caches that change on each commit (ccache) or that are
+#   the same on each commit (FetchContent sources). Pull requests only restore them. Before this
+#   rule, each pull request run saved about 5 GB, which removed the vcpkg packages of main, and
+#   the Windows jobs built FFmpeg again.
+# - vcpkg tool: the cloned and bootstrapped vcpkg, one entry for each OS and vcpkg tag.
+# - vcpkg packages and downloads: one entry for each triplet and each vcpkg.json. The key has no
+#   run number, so a job saves only when the entry does not exist (on main, or on a pull request
+#   that changes vcpkg.json). Only one job for each triplet saves (matrix.save_vcpkg). When the
+#   job fails or is cancelled, it saves a "partial" entry, so a failed first build of FFmpeg is
+#   not lost. The next job restores the partial entry, builds the remaining packages and saves
+#   the full entry.
+# - ccache: object files for each job, one entry for each commit on main. The Windows jobs use
+#   the "-ninja" presets, because the Visual Studio generator cannot use a compiler launcher, and
+#   embed debug data in the object files (/Z7), which ccache can cache.
+# - FetchContent: only the "-src" and "-subbuild" folders, one entry for each job and each
+#   version of cmake/Dependencies.cmake and cmake/ThorVG.cmake. The "-build" folders are not
+#   kept, because ccache makes them again quickly.
+name: CI
+
+# Changes that touch only documentation do not run the compiler jobs (project policy).
+# Documentation changes only update the website.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "LICENSE"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "LICENSE"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the older run of the same pull request.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  VCPKG_TAG: "2026.10.16"
+  VCPKG_ROOT: ${{ github.workspace }}/vcpkg
+  VCPKG_DOWNLOADS: ${{ github.workspace }}/vcpkg-downloads
+  VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-cache,readwrite"
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 500M
+  CCACHE_BASEDIR: ${{ github.workspace }}
+  # True only for a push to main. See the cache rules at the top of this file.
+  SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  checks:
+    name: Format and doc summaries
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Check format
+        run: find libs server cli \( -name '*.cpp' -o -name '*.hpp' \) | xargs clang-format --dry-run --Werror
+      - name: Check doc summaries
+        run: |
+          python3 -I external/core/tools/check_doc_summaries.py libs
+          python3 -I external/core/tools/check_doc_summaries.py server
+          python3 -I external/core/tools/check_doc_summaries.py cli
+
+  build:
+    name: ${{ matrix.preset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # save_vcpkg: this job saves the vcpkg packages of its triplet. One job for each triplet.
+          - { os: windows-2022, preset: windows-msvc-ninja, triplet: x64-windows, msvc_arch: x64, save_vcpkg: true }
+          - { os: ubuntu-24.04, preset: linux-gcc, triplet: x64-linux, save_vcpkg: true }
+          - { os: ubuntu-24.04, preset: linux-clang, triplet: x64-linux, save_vcpkg: false }
+          - { os: ubuntu-24.04, preset: asan, triplet: x64-linux, save_vcpkg: false }
+          - { os: macos-latest, preset: macos-clang, triplet: arm64-osx, save_vcpkg: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Make cache folders
+        shell: bash
+        # vcpkg stops when VCPKG_DOWNLOADS is not a folder, so make the folders before vcpkg runs.
+        run: mkdir -p vcpkg-cache vcpkg-downloads .ccache
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        # The autotools build some vcpkg ports (libuuid for Drogon).
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache nasm autoconf autoconf-archive automake libtool
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja ccache nasm autoconf autoconf-archive automake libtool
+      - name: Install build tools (Windows)
+        if: runner.os == 'Windows'
+        run: choco install -y --no-progress ninja ccache
+      - name: Set up the MSVC developer environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+      - name: Use our vcpkg (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        # The developer environment points VCPKG_ROOT at the copy in Visual Studio. Point it back.
+        run: echo "VCPKG_ROOT=$GITHUB_WORKSPACE/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Restore vcpkg tool
+        id: vcpkg-tool
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_ROOT }}
+          key: vcpkg-tool-${{ env.VCPKG_TAG }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Get vcpkg
+        if: steps.vcpkg-tool.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "$VCPKG_TAG" https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          if [ "$RUNNER_OS" = "Windows" ]; then "$VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics; else "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics; fi
+
+      - name: Restore vcpkg packages
+        id: vcpkg-pkgs
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ github.workspace }}/vcpkg-cache
+            ${{ github.workspace }}/vcpkg-downloads
+          key: vcpkg-pkgs-${{ env.VCPKG_TAG }}-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json') }}-full
+          restore-keys: |
+            vcpkg-pkgs-${{ env.VCPKG_TAG }}-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-pkgs-${{ env.VCPKG_TAG }}-${{ matrix.triplet }}-
+      - name: Count vcpkg cache files
+        id: vcpkg-before
+        shell: bash
+        run: |
+          echo "count=$(find vcpkg-cache vcpkg-downloads -type f | wc -l | tr -d ' ')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.preset }}-
+      - name: Use ccache
+        shell: bash
+        run: |
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_OBJCXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          ccache --zero-stats
+      - name: Restore FetchContent sources
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/${{ matrix.preset }}/_deps/*-src
+            build/${{ matrix.preset }}/_deps/*-subbuild
+          key: deps-${{ matrix.preset }}-${{ hashFiles('cmake/KeepDependencies.cmake', 'external/core/cmake/*.cmake') }}
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} ${{ matrix.configure_args }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+      - name: Save FetchContent sources
+        if: always() && env.SAVE_CACHES == 'true' && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/${{ matrix.preset }}/_deps/*-src
+            build/${{ matrix.preset }}/_deps/*-subbuild
+          key: deps-${{ matrix.preset }}-${{ hashFiles('cmake/KeepDependencies.cmake', 'external/core/cmake/*.cmake') }}
+
+      - name: Show ccache statistics
+        if: always()
+        run: ccache --show-stats
+      - name: Save ccache
+        if: always() && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ matrix.preset }}-${{ github.sha }}
+      - name: Check for new vcpkg cache files
+        id: vcpkg-after
+        if: always() && matrix.save_vcpkg && steps.vcpkg-pkgs.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          after=$(find vcpkg-cache vcpkg-downloads -type f 2>/dev/null | wc -l | tr -d ' ' || true)
+          echo "changed=$([ "$after" != "${{ steps.vcpkg-before.outputs.count }}" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Save vcpkg packages
+        if: success() && steps.vcpkg-after.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ github.workspace }}/vcpkg-cache
+            ${{ github.workspace }}/vcpkg-downloads
+          key: vcpkg-pkgs-${{ env.VCPKG_TAG }}-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json') }}-full
+      - name: Save partial vcpkg packages
+        if: (failure() || cancelled()) && steps.vcpkg-after.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ github.workspace }}/vcpkg-cache
+            ${{ github.workspace }}/vcpkg-downloads
+          key: vcpkg-pkgs-${{ env.VCPKG_TAG }}-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json') }}-partial-${{ github.run_id }}
+
+  # Runs the Keep tests on the four database servers, like the linux-servers job of core. It uses
+  # the system libraries of Ubuntu (Drogon from libdrogon-dev) and FetchContent, not vcpkg.
+  linux-servers:
+    name: linux-servers
+    runs-on: ubuntu-24.04
+    env:
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      DC_TEST_MYSQL: "host=127.0.0.1;port=3306;database=deckcast_test;user=deckcast;password=deckcast"
+      DC_TEST_POSTGRESQL: "host=127.0.0.1;port=5432;database=deckcast_test;user=deckcast;password=deckcast"
+      DC_TEST_SQLSERVER: "host=127.0.0.1;port=1433;database=master;user=sa;password=DeckCast-Test-1;driver=FreeTDS;trust=1"
+      DC_TEST_FIREBIRD: "host=127.0.0.1;port=3050;database=/var/lib/firebird/data/deckcast_test.fdb;user=deckcast;password=deckcast"
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: deckcast
+          MARIADB_DATABASE: deckcast_test
+          MARIADB_USER: deckcast
+          MARIADB_PASSWORD: deckcast
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: deckcast_test
+          POSTGRES_USER: deckcast
+          POSTGRES_PASSWORD: deckcast
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U deckcast"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: DeckCast-Test-1
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P DeckCast-Test-1 -Q 'SELECT 1'"
+          --health-interval 10s --health-timeout 10s --health-retries 30
+      firebird:
+        image: firebirdsql/firebird:5
+        env:
+          FIREBIRD_ROOT_PASSWORD: deckcast
+          FIREBIRD_USER: deckcast
+          FIREBIRD_PASSWORD: deckcast
+          FIREBIRD_DATABASE: deckcast_test.fdb
+          FIREBIRD_DATABASE_DEFAULT_CHARSET: UTF8
+        ports: ["3050:3050"]
+        # The image makes the database before the server listens, so an open port means ready.
+        options: >-
+          --health-cmd "bash -c '</dev/tcp/127.0.0.1/3050'"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install build tools, Drogon and the database clients
+        # The CMake files of libdrogon-dev look for the libraries of all Drogon back ends, so the
+        # list has their headers too (libyaml-cpp-dev, libhiredis-dev, libsqlite3-dev).
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache pkg-config zlib1g-dev libssl-dev \
+            libdrogon-dev libjsoncpp-dev uuid-dev libbrotli-dev libyaml-cpp-dev libhiredis-dev libsqlite3-dev \
+            libpq-dev libmariadb-dev unixodbc-dev tdsodbc libfbclient2
+          # The tdsodbc package registers the driver as "FreeTDS". Register it when it did not.
+          if ! odbcinst -q -d -n FreeTDS > /dev/null 2>&1; then
+            printf '[FreeTDS]\nDriver = /usr/lib/x86_64-linux-gnu/odbc/libtdsodbc.so\n' > freetds.ini
+            sudo odbcinst -i -d -f freetds.ini
+          fi
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-servers-${{ github.sha }}
+          restore-keys: ccache-linux-servers-
+      - name: Restore FetchContent sources
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/linux-servers/_deps/*-src
+            build/linux-servers/_deps/*-subbuild
+          key: deps-linux-servers-${{ hashFiles('cmake/KeepDependencies.cmake', 'external/core/cmake/*.cmake') }}
+      - name: Configure
+        run: cmake --preset linux-servers
+      - name: Build
+        run: cmake --build --preset linux-servers
+      - name: Test
+        run: ctest --preset linux-servers
+      - name: Show ccache statistics
+        if: always()
+        run: ccache --show-stats
+      - name: Save ccache
+        if: always() && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-servers-${{ github.sha }}
+      - name: Save FetchContent sources
+        if: always() && env.SAVE_CACHES == 'true' && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/linux-servers/_deps/*-src
+            build/linux-servers/_deps/*-subbuild
+          key: deps-linux-servers-${{ hashFiles('cmake/KeepDependencies.cmake', 'external/core/cmake/*.cmake') }}
+
+  # Runs the Google Benchmark executables of Keep in a Release build (project policy: benchmark hot paths).
+  # A push to main saves its results as the baseline. A pull request compares its results with the
+  # last baseline and writes the table to the job summary. A slowdown of more than 15% gives a
+  # warning, but does not fail the job: shared CI computers are noisy, so a person decides.
+  benchmarks:
+    name: benchmarks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Make cache folders
+        run: mkdir -p vcpkg-cache vcpkg-downloads .ccache bench-new
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache nasm autoconf autoconf-archive automake libtool
+      - name: Restore vcpkg tool
+        id: vcpkg-tool
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_ROOT }}
+          key: vcpkg-tool-${{ env.VCPKG_TAG }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Get vcpkg
+        if: steps.vcpkg-tool.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$VCPKG_TAG" https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+      - name: Restore vcpkg packages
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ github.workspace }}/vcpkg-cache
+            ${{ github.workspace }}/vcpkg-downloads
+          key: vcpkg-pkgs-${{ env.VCPKG_TAG }}-x64-linux-${{ hashFiles('vcpkg.json') }}-full
+          restore-keys: |
+            vcpkg-pkgs-${{ env.VCPKG_TAG }}-x64-linux-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-pkgs-${{ env.VCPKG_TAG }}-x64-linux-
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-bench-${{ github.sha }}
+          restore-keys: ccache-linux-bench-
+      - name: Use ccache
+        run: |
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: cmake --preset linux-bench
+      - name: Build
+        run: cmake --build --preset linux-bench
+      - name: Run benchmarks
+        run: |
+          for bench in build/linux-bench/libs/*/keep_*_bench; do
+            "$bench" --benchmark_min_time=0.2s --benchmark_repetitions=3 --benchmark_report_aggregates_only=true \
+              --benchmark_out="bench-new/$(basename "$bench").json" --benchmark_out_format=json
+          done
+
+      - name: Restore the main baseline
+        id: baseline
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: bench-main
+          key: bench-main-${{ github.event.pull_request.base.sha }}
+          restore-keys: bench-main-
+      - name: Compare with main
+        if: github.event_name == 'pull_request' && steps.baseline.outputs.cache-matched-key != ''
+        run: python3 -I external/core/tools/compare_benchmarks.py bench-main bench-new --threshold 15 --summary "$GITHUB_STEP_SUMMARY"
+      - name: No baseline
+        if: github.event_name == 'pull_request' && steps.baseline.outputs.cache-matched-key == ''
+        run: echo "No benchmark baseline from main yet. The next push to main makes one." >> "$GITHUB_STEP_SUMMARY"
+      - name: Make the main baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: cp -r bench-new bench-main
+      - name: Save the main baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: bench-main
+          key: bench-main-${{ github.sha }}
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmarks-${{ github.sha }}
+          path: bench-new
+
+      - name: Save ccache
+        if: always() && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-bench-${{ github.sha }}

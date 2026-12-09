@@ -41,6 +41,13 @@ if(KEEP_BUILD_BENCHMARKS AND NOT TARGET benchmark::benchmark_main)
   endif()
 endif()
 
+# nlohmann_json for the API types. With vcpkg, core finds it in its own folder scope, where the
+# imported target is not visible to Keep, so Keep finds it again. With FetchContent, the target of
+# core is global and this step is skipped.
+if(NOT TARGET nlohmann_json::nlohmann_json)
+  find_package(nlohmann_json 3.11 CONFIG REQUIRED)
+endif()
+
 # OpenSSL gives SHA-256 for the token hashes of keep_server.
 find_package(OpenSSL REQUIRED)
 

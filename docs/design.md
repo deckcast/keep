@@ -1,8 +1,8 @@
 # DeckCast Keep design
 
-Status: draft. Phase K1 is next.
+Status: draft. Phase K1 is in review.
 
-DeckCast Keep is the asset server of the DeckCast suite, and its management client. Keep finds, sends, receives and catalogues audio, video and other asset files that are on many storages: NAS shares, disks of playout servers and engine caches. Keep uses the core library `dc_assets`, which implements the [asset storage specification](https://github.com/deckcast/core/blob/main/docs/specs/asset-storage.md) of core. Read that specification first: this document uses its terms (host, storage, mount, asset, file, replica, resolve).
+DeckCast Keep is the asset server of the DeckCast suite, and its management client. Keep finds, sends, receives and catalogues audio, video and other asset files that are on many storages: NAS shares, disks of playout servers, engine caches and S3 object storage. Keep also runs the scheduled backups of the station database and its assets. Keep uses the core library `dc_assets`, which implements the [asset storage specification](https://github.com/deckcast/core/blob/main/docs/specs/asset-storage.md) of core. Read that specification first: this document uses its terms (host, storage, mount, asset, file, replica, resolve).
 
 ## 1 Scope
 
@@ -12,8 +12,10 @@ DeckCast Keep is the asset server of the DeckCast suite, and its management clie
 2. **Downloads.** Send the content of a file to a host that cannot mount the storage, with range requests and a hash, so that a stopped download can continue and each copy is verified.
 3. **Uploads.** Receive new files, with resumable uploads for large video files, and register them as assets.
 4. **Cataloguing.** Scan storages, register new files, find moved and missing files, compute hashes, and run the copy plans that fill the caches of the playout engines.
-5. **Management.** Give people a client to see the storages, the mount states of each host, the assets and their copies, and the jobs.
-6. Run headless on Linux (also in a container on a NAS), on Windows as a service, and on macOS.
+5. **Object storage.** Read and write replicas in S3 and S3-compatible buckets, and send them to hosts that have no S3 credentials (section 16 of the specification).
+6. **Backups.** Back up the database and the assets on a schedule to a local, network, removable or S3 storage, keep them for a set time, and restore them (section 17 of the specification).
+7. **Management.** Give people a client to see the storages, the mount states of each host, the assets and their copies, and the jobs.
+8. Run headless on Linux (also in a container on a NAS), on Windows as a service, and on macOS.
 
 ### 1.2 Non-goals
 
@@ -151,9 +153,24 @@ Keep runs jobs in a pool of worker threads. A job is a row in the table `keep_jo
 | `copy` | One copy between two storages that the Keep host mounts, or a download job of an engine. |
 | `evict` | Apply the cache policy of a cache storage (section 7.4 of the specification). |
 | `convert` | Make `house` and `proxy` files with `dc_media` (phase K4). |
-| `cleanup` | Remove the files of `deleted` assets after a delay (7 days by default), and expired uploads. |
+| `cleanup` | Remove the files of `deleted` assets after a delay (7 days by default), and expired uploads. Abort multipart uploads to object storage that are older than 24 hours. |
+| `backup` | Run one backup plan: the database archive, the asset copies and the settings files (section 17 of the specification). The scheduler adds this job at the `next_run_ms` of each enabled plan. |
+| `backup-verify` | Read a sample of the backup replicas of a plan and compare their hashes. Each week. |
+| `restore-test` | Import the newest database archive of a plan into a temporary SQLite database and compare the row counts with the manifest. Each month, when the plan asks for it. |
 
 Jobs write their progress to the job row each second at most, and record changes of the entity `job` in the change log, so that the client shows the progress.
+
+### 5.1 Backup API
+
+| Method and path | Role | Result |
+| --- | --- | --- |
+| `GET /backup-plans`, `GET /backup-plans/{id}` | admin | The plans, with the last run and the next run time. |
+| `POST /backup-plans`, `PUT /backup-plans/{id}`, `DELETE /backup-plans/{id}` | admin | Add, change or remove a plan. The server checks the cron expression and the time zone. |
+| `POST /backup-plans/{id}/run` | admin | Start a run now. |
+| `GET /backup-plans/{id}/runs` | admin | The runs, newest first, with their state, sizes and messages. |
+| `GET /backup-plans/{id}/archives` | admin | The database archives on the target, with their time, size and manifest. |
+
+`keepctl backup-plans`, `keepctl backup-run <plan>` and `keepctl restore-db <archive> --to <profile>` use this API. A restore runs on the computer of `keepctl`, not in `keepd`, because it writes to a new, empty database.
 
 ## 6 Management client
 
@@ -166,6 +183,7 @@ The desktop client `keep` uses `dc_ui` and the HTTPS API only. It has these view
 | Assets | A table with search and filters (kind, state, storage, "no copy on host X"). A detail pane with the files and the replicas of each file, their states and when they were verified. |
 | Uploads | Drop files on the window to upload them. A progress bar for each file. |
 | Jobs | Running and recent jobs, with progress and the result. Buttons to start a scan, a hash check or a clean-up. |
+| Backups | The backup plans, their schedule, target, last run, next run and archives. A button to run a plan now. A warning when the last run of a plan failed or is older than two schedule intervals. |
 
 `keepctl` gives the same operations as text commands, for example `keepctl storages`, `keepctl scan <storage>`, `keepctl upload <file>` and `keepctl resolve <host id> <file id>`.
 
@@ -203,9 +221,12 @@ keep/
 | K2 | Uploads (tus), the `scan` and `hash` jobs, the job table | core phase A2 (scan, BLAKE3) |
 | K3 | Copy plans, copies, downloads to engine caches, eviction, clean-up | core phase A3 |
 | K4 | The desktop client, `convert` jobs for house and proxy files, the container image | `dc_ui` widgets, `dc_media` video encode |
+| K5 | Object storages: add and check S3 storages, scan them, copy to and from them, downloads through Keep or with presigned URLs | core phase A5 (`dc_object`) |
+| K6 | Backups: plans, the scheduler, the `backup`, `backup-verify` and `restore-test` jobs, encryption, retention, the backup API, `keepctl restore-db` | core phase A6, K5 |
 
 ## 10 Open points
 
 1. The HTTP library: decided. Keep uses Drogon (MIT) for the server and for the HTTP client of `keepctl`. The handlers in `libs/keep_server` do not use Drogon, so the tests and the benchmarks run without HTTP. When the station server needs an HTTP server, the Drogon parts can move to a core library `dc_server`. The HTTP client of `dc_net` in core stays on libcurl.
 2. Users: Keep has its own users in K1. When the station server has users and OpenID Connect, Keep uses the same accounts.
-3. A web client: the station plan has a web front end. It can use the Keep API for its library views, so that Keep needs no web client of its own.
+3. Backups and the station server: Keep runs the backup jobs. The station plan decides if the station server also starts them and how it shows the alerts.
+4. A web client: the station plan has a web front end. It can use the Keep API for its library views, so that Keep needs no web client of its own.

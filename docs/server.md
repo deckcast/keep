@@ -52,6 +52,8 @@ An unknown key is an error, so that `keepd` does not ignore a spelling mistake.
 
 **Warning:** Without TLS, tokens cross the network as plain text. `keepd` does not start with plain HTTP on an address that is not loopback, unless `allow_plain_http` is `true`.
 
+`keepd --version` writes the version, the source code URL, the licence and the third-party components. `keepd --licenses` writes the full licence text and the notice of each third-party component.
+
 ## 3 Host identity
 
 `keepd` is a host in the asset database. It gets its UUID from `DECKCAST_HOST_ID`, or from `host.json` in the system settings folder, or from `host.json` in the user data folder. See the host identity in `docs/specs/asset-storage.md` of core. At each start, `keepd` adds its host, or updates the name of its host.

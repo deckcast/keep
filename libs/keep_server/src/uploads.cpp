@@ -12,8 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstdio>
 #include <ctime>
+#include <fstream>
 #include <system_error>
 #include <utility>
 
@@ -460,9 +460,7 @@ Result<Upload> Uploads::create(std::int64_t token, std::uint64_t length, const U
     if (ec) {
         return Error{ErrorCode::io, "Cannot make the upload folder: " + ec.message()};
     }
-    if (std::FILE* f = std::fopen(path_to_utf8(part).c_str(), "wb"); f != nullptr) {
-        std::fclose(f);
-    } else {
+    if (!std::ofstream(part, std::ios::binary | std::ios::trunc)) {
         return Error{ErrorCode::io, "Cannot make the part file of the upload."};
     }
     auto ran = store.connection().run(
@@ -569,14 +567,16 @@ Result<Upload> Uploads::append(std::string_view uuid, std::int64_t token, bool a
             return Error{ErrorCode::io, "Cannot cut the part file: " + ec.message()};
         }
     }
-    std::FILE* f = std::fopen(path_to_utf8(part).c_str(), "ab");
-    if (f == nullptr) {
+    // std::ofstream takes the native path, so that a name that is not ASCII works on Windows too.
+    std::ofstream out(part, std::ios::binary | std::ios::app);
+    if (!out) {
         return Error{ErrorCode::io, "Cannot open the part file of the upload."};
     }
-    const std::size_t written = data.empty() ? 0 : std::fwrite(data.data(), 1, data.size(), f);
-    const bool flushed = std::fflush(f) == 0;
-    std::fclose(f);
-    if (written != data.size() || !flushed) {
+    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    out.flush();
+    const bool written = static_cast<bool>(out);
+    out.close();
+    if (!written || out.fail()) {
         std::filesystem::resize_file(part, u.offset, ec);
         return Error{ErrorCode::io, "Cannot write the part file of the upload (is the disk full?)."};
     }

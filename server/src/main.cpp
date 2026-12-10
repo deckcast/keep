@@ -199,7 +199,7 @@ int run(const Options& options) {
     app.addListener(s.listen, s.port, tls, path_to_utf8(s.tls_cert), path_to_utf8(s.tls_key));
     app.setThreadNum(s.io_threads);
     // The largest body is a part of an upload. register_routes() limits the JSON bodies.
-    app.setClientMaxBodySize(static_cast<std::size_t>(std::max(s.max_body_bytes, s.upload_chunk_bytes)));
+    app.setClientMaxBodySize(static_cast<std::size_t>((std::max)(s.max_body_bytes, s.upload_chunk_bytes)));
     // Bodies over 1 MiB go to a temporary file, not to memory.
     app.setClientMaxMemoryBodySize(std::size_t{1} << 20);
     app.setServerHeaderField("keepd");

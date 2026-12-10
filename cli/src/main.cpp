@@ -210,7 +210,7 @@ std::optional<UploadOptions> parse_upload(const std::vector<std::string>& args) 
         if (key == "--resume") {
             o.resume = value;
         } else if (key == "--chunk") {
-            o.chunk = std::max<std::uint64_t>(std::stoull(value), 1);
+            o.chunk = (std::max)(static_cast<std::uint64_t>(std::stoull(value)), std::uint64_t{1});
         } else if (key == "--title" || key == "--kind" || key == "--asset" || key == "--role" || key == "--name" ||
                    key == "--storage" || key == "--hash") {
             o.metadata.emplace_back(key.substr(2), value);
@@ -260,7 +260,7 @@ int upload(Client& client, const UploadOptions& o) {
     std::ifstream in(o.file, std::ios::binary);
     std::string part;
     while (offset < size) {
-        part.resize(static_cast<std::size_t>(std::min(o.chunk, size - offset)));
+        part.resize(static_cast<std::size_t>((std::min)(o.chunk, static_cast<std::uint64_t>(size - offset))));
         in.seekg(static_cast<std::streamoff>(offset));
         in.read(part.data(), static_cast<std::streamsize>(part.size()));
         if (!in) {

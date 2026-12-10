@@ -106,6 +106,48 @@ Result<ServerSettings> parse_settings(std::string_view text) {
                 return v.error();
             }
             s.max_body_bytes = static_cast<std::uint64_t>(v.value());
+        } else if (key == "job_threads") {
+            auto v = read_int(value, key, 1, 64);
+            if (!v) {
+                return v.error();
+            }
+            s.job_threads = static_cast<std::size_t>(v.value());
+        } else if (key == "scan_every_minutes") {
+            auto v = read_int(value, key, 0, 525600);
+            if (!v) {
+                return v.error();
+            }
+            s.scan_every_minutes = static_cast<int>(v.value());
+        } else if (key == "hash_every_hours") {
+            auto v = read_int(value, key, 0, 8760);
+            if (!v) {
+                return v.error();
+            }
+            s.hash_every_hours = static_cast<int>(v.value());
+        } else if (key == "verify_age_days") {
+            auto v = read_int(value, key, 0, 3650);
+            if (!v) {
+                return v.error();
+            }
+            s.verify_age_days = static_cast<int>(v.value());
+        } else if (key == "upload_max_bytes") {
+            auto v = read_int(value, key, 0, std::int64_t{1} << 50);
+            if (!v) {
+                return v.error();
+            }
+            s.upload_max_bytes = static_cast<std::uint64_t>(v.value());
+        } else if (key == "upload_chunk_bytes") {
+            auto v = read_int(value, key, 1 << 16, std::int64_t{1} << 32);
+            if (!v) {
+                return v.error();
+            }
+            s.upload_chunk_bytes = static_cast<std::uint64_t>(v.value());
+        } else if (key == "upload_expire_hours") {
+            auto v = read_int(value, key, 1, 8760);
+            if (!v) {
+                return v.error();
+            }
+            s.upload_expire_hours = static_cast<int>(v.value());
         } else {
             return Error{ErrorCode::invalid_argument, "The setting \"" + key + "\" is not known."};
         }

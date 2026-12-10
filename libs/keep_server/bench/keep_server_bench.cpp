@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The DeckCast authors
+#include <deckcast/keep/jobs.hpp>
 #include <deckcast/keep/service.hpp>
+#include <deckcast/keep/uploads.hpp>
 
 #include <benchmark/benchmark.h>
 
+#include <cstddef>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "../tests/keep_test_util.hpp"
 
@@ -72,5 +77,56 @@ void BM_PlanDownload(benchmark::State& state) {
     }
 }
 BENCHMARK(BM_PlanDownload)->Unit(benchmark::kMicrosecond);
+
+/// Adds a part of an upload: the lock, the part file write and the offset update. The argument is
+/// the part size in bytes. A new upload starts when the current one is full.
+void BM_UploadAppend(benchmark::State& state) {
+    dc::keep::test::KeepHost keep;
+    {
+        auto lease = keep.pool_->acquire();
+        auto& store = *lease.value();
+        auto storage = store.find_storage(keep.storage_).value().value();
+        storage.purposes |= dc::assets::purpose_ingest;
+        (void)store.update_storage(storage);
+    }
+    keep.pool_->mounts_changed();
+    dc::keep::Uploads uploads(*keep.pool_, keep.host_);
+    const auto part = static_cast<std::uint64_t>(state.range(0));
+    const std::uint64_t length = part * 1024 + 1;  // The last byte is never sent, so no upload finishes.
+    const std::vector<std::byte> data(part, std::byte{0x5A});
+    dc::keep::UploadMetadata metadata;
+    metadata.filename = "bench.bin";
+    std::string id;
+    std::uint64_t offset = length;
+    for (auto _ : state) {
+        if (offset + part >= length) {
+            state.PauseTiming();
+            if (!id.empty()) {
+                (void)uploads.terminate(id, 1, false);
+            }
+            id = uploads.create(1, length, metadata).value().uuid;
+            offset = 0;
+            state.ResumeTiming();
+        }
+        auto u = uploads.append(id, 1, false, offset, data);
+        offset = u.value().offset;
+    }
+    state.SetBytesProcessed(state.iterations() * state.range(0));
+}
+BENCHMARK(BM_UploadAppend)->Arg(64 << 10)->Arg(1 << 20)->Unit(benchmark::kMicrosecond);
+
+/// Adds a job, claims it and finishes it, as the runner does for each job.
+void BM_JobLifecycle(benchmark::State& state) {
+    auto& keep = library();
+    auto lease = keep.pool_->acquire();
+    auto& conn = lease.value()->connection();
+    for (auto _ : state) {
+        const auto id = dc::keep::enqueue_job(conn, dc::keep::JobKind::scan, keep.storage_, {}, "bench").value();
+        benchmark::DoNotOptimize(dc::keep::claim_job(conn, id, keep.host_, 1));
+        benchmark::DoNotOptimize(dc::keep::set_job_progress(conn, id, 1, 2));
+        benchmark::DoNotOptimize(dc::keep::finish_job(conn, id, dc::keep::JobState::done, {}, "", 2));
+    }
+}
+BENCHMARK(BM_JobLifecycle)->Unit(benchmark::kMicrosecond);
 
 }  // namespace

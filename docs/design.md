@@ -62,7 +62,7 @@ The programs of the suite that can mount the storages (Floor, Air, Label, Ripper
 
 1. **One computer.** `keepd` runs beside Air or Floor, with SQLite. The client manages the storages. Downloads are not necessary.
 2. **NAS.** `keepd` runs in a container on the NAS, next to the files, with the central database on a server. Scans and hashes read local disks, not the network.
-3. **Station.** `keepd` runs on the station server or on its own computer. Engines in other buildings download through it. More than one `keepd` can run: each one is a host with its own mounts, and the jobs take a row lock, so that two servers do not run the same job.
+3. **Station.** `keepd` runs on the station server or on its own computer. Engines in other buildings download through it. More than one `keepd` can run: each one is a host with its own mounts, and a server takes a job with a compare-and-set update of its state, so that two servers do not run the same job.
 
 ## 4 HTTPS API
 
@@ -144,7 +144,7 @@ An upload that has no new part for 24 hours expires and its part file is removed
 
 ## 5 Cataloguing jobs
 
-Keep runs jobs in a pool of worker threads. A job is a row in the table `keep_job` (module `keep` of the shared database), with a kind, a state (`queued`, `running`, `done`, `failed`, `cancelled`), progress, a result text and the host that runs it. A worker takes a job with a row lock, so that two Keep servers do not run the same job.
+Keep runs jobs in a pool of worker threads. A job is a row in the table `keep_job` (module `keep` of the shared database), with a kind, a state (`queued`, `running`, `done`, `failed`, `cancelled`), progress, a result text and the host that runs it. A worker takes a job with a compare-and-set update (`UPDATE ... WHERE job_state = queued`), so that two Keep servers do not run the same job. This works the same on all five database back ends, which a row lock does not. At the start, `keepd` sets the jobs that were running on its host to `failed`.
 
 | Job | Effect |
 | --- | --- |
@@ -228,7 +228,7 @@ keep/
 | Phase | Contents | Needs |
 | --- | --- | --- |
 | K1 | Project set-up (submodule, presets, CI with caches and benchmarks), `keepd` with authentication, the query API, `POST /resolve`, downloads with ranges, `check-mounts`, `keepctl` for queries | core phase A1 |
-| K2 | Uploads (tus), the `scan` and `hash` jobs, the job table | core phase A2 (scan, BLAKE3) |
+| K2 | Uploads (tus), the `scan` and `hash` jobs, the job table. Done, except `POST /session`, which moves to K4 with the desktop client. | core phase A2 (scan, BLAKE3) |
 | K3 | Copy plans, copies, downloads to engine caches, eviction, clean-up | core phase A3 |
 | K4 | The desktop client, `convert` jobs for house and proxy files, the container image | `dc_ui` widgets, `dc_media` video encode |
 | K5 | Object storages: add and check S3 storages, scan them, copy to and from them, downloads through Keep or with presigned URLs | core phase A5 (`dc_object`) |

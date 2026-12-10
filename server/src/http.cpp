@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -20,6 +21,9 @@ using drogon::HttpResponse;
 using drogon::HttpResponsePtr;
 using Callback = std::function<void(const HttpResponsePtr&)>;
 using JsonHandler = std::function<Reply(const Caller&)>;
+
+/// The tus version that Keep speaks.
+constexpr const char* tus_version = "1.0.0";
 
 /// Makes a JSON response from a reply.
 HttpResponsePtr to_response(const Reply& reply) {
@@ -63,10 +67,16 @@ std::string body_of(const HttpRequestPtr& request) {
 class Dispatcher {
 public:
     /// Keeps the service and the queue.
-    Dispatcher(Service& service, trantor::ConcurrentTaskQueue& workers) : service_(service), workers_(workers) {}
+    Dispatcher(Service& service, trantor::ConcurrentTaskQueue& workers, std::uint64_t max_json_bytes)
+        : service_(service), workers_(workers), max_json_bytes_(max_json_bytes) {}
 
     /// Runs a JSON handler on the worker queue after the token check, and sends its reply.
     void json(const HttpRequestPtr& request, Callback&& callback, JsonHandler handler) {
+        if (request->body().size() > max_json_bytes_) {
+            callback(to_response(Reply{
+                413, nlohmann::json{{"code", "too_large"}, {"message", "The body is larger than max_body_bytes."}}}));
+            return;
+        }
         auto done = std::make_shared<Callback>(std::move(callback));
         std::string authorization = request->getHeader("authorization");
         workers_.runTaskInQueue([this, done, authorization = std::move(authorization), handler = std::move(handler)] {
@@ -140,9 +150,59 @@ public:
         });
     }
 
+    /// Runs an upload handler on the worker queue after the token check. The handler gets the
+    /// request, which stays alive until it ends, and gives the response.
+    void upload(const HttpRequestPtr& request, Callback&& callback,
+                std::function<HttpResponsePtr(const Caller&, const HttpRequestPtr&)> handler) {
+        const std::string version = request->getHeader("tus-resumable");
+        if (!version.empty() && version != tus_version) {
+            auto response = to_response(
+                Reply{412, nlohmann::json{{"code", "unsupported"}, {"message", "Keep supports tus 1.0.0."}}});
+            response->addHeader("Tus-Version", tus_version);
+            callback(response);
+            return;
+        }
+        auto done = std::make_shared<Callback>(std::move(callback));
+        workers_.runTaskInQueue([this, done, request, handler = std::move(handler)] {
+            auto caller = service_.authenticate(request->getHeader("authorization"));
+            HttpResponsePtr response;
+            if (auto* reply = std::get_if<Reply>(&caller)) {
+                response = to_response(*reply);
+            } else {
+                response = handler(std::get<Caller>(caller), request);
+            }
+            response->addHeader("Tus-Resumable", tus_version);
+            (*done)(response);
+        });
+    }
+
     Service& service_;                       ///< The handlers.
     trantor::ConcurrentTaskQueue& workers_;  ///< The worker queue.
+    std::uint64_t max_json_bytes_;           ///< The largest JSON body.
 };
+
+/// Adds the tus headers of an upload to a response: the offset, the length and the expiry time.
+void add_upload_headers(const HttpResponsePtr& response, const nlohmann::json& upload) {
+    response->addHeader("Upload-Offset", std::to_string(upload.value("offset", std::uint64_t{0})));
+    response->addHeader("Upload-Length", std::to_string(upload.value("length", std::uint64_t{0})));
+    const auto expires = upload.value("expires_ms", std::int64_t{0});
+    if (expires > 0) {
+        response->addHeader("Upload-Expires", drogon::utils::getHttpFullDate(trantor::Date(expires * 1000)));
+    }
+}
+
+/// Makes the response of an upload request: a JSON error, or the status of the reply with the tus
+/// headers and, for GET and POST, the upload as JSON.
+HttpResponsePtr upload_response(const Reply& reply, bool with_body) {
+    if (reply.status >= 300) {
+        return to_response(reply);
+    }
+    auto response = with_body ? to_response(reply) : HttpResponse::newHttpResponse();
+    response->setStatusCode(static_cast<drogon::HttpStatusCode>(reply.status));
+    add_upload_headers(response, reply.body);
+    response->addHeader("Cache-Control", "no-store");
+    return response;
+}
 
 /// Wraps a handler that takes one ID from the path.
 template <typename F>
@@ -157,11 +217,15 @@ JsonHandler with_id(const std::string& text, F f) {
 }  // namespace
 
 /// Registers each route with the method and connects it to the handler of the service.
-void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers) {
+void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers, std::uint64_t max_json_bytes,
+                     std::uint64_t max_upload_bytes) {
+    using drogon::Delete;
     using drogon::Get;
+    using drogon::Head;
+    using drogon::Patch;
     using drogon::Post;
     using drogon::Put;
-    auto d = std::make_shared<Dispatcher>(service, workers);
+    auto d = std::make_shared<Dispatcher>(service, workers, max_json_bytes);
     auto& app = drogon::app();
     const std::string api(api_prefix);
 
@@ -278,6 +342,97 @@ void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers) {
         api + "/check-mounts",
         [d](const HttpRequestPtr& request, Callback&& callback) { d->check_mounts(request, std::move(callback)); },
         {Post});
+
+    app.registerHandler(
+        api + "/jobs",
+        [d](const HttpRequestPtr& request, Callback&& callback) {
+            if (request->method() == drogon::Post) {
+                d->json(request, std::move(callback),
+                        [d, body = body_of(request)](const Caller& c) { return d->service_.add_job(c, body); });
+            } else {
+                d->json(request, std::move(callback),
+                        [d, params = params_of(request)](const Caller& c) { return d->service_.list_jobs(c, params); });
+            }
+        },
+        {Get, Post});
+    app.registerHandler(api + "/jobs/{id}",
+                        [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
+                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, std::int64_t job) {
+                                        return d->service_.get_job(c, job);
+                                    }));
+                        },
+                        {Get});
+    app.registerHandler(api + "/jobs/{id}/cancel",
+                        [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
+                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, std::int64_t job) {
+                                        return d->service_.cancel_job(c, job);
+                                    }));
+                        },
+                        {Post});
+
+    // Drogon answers OPTIONS itself before the handlers, so the tus discovery runs as an advice.
+    app.registerSyncAdvice([uploads_path = api + "/uploads", max_upload_bytes](const HttpRequestPtr& request) {
+        if (request->method() != drogon::Options || request->path() != uploads_path) {
+            return HttpResponsePtr();
+        }
+        auto response = HttpResponse::newHttpResponse();
+        response->setStatusCode(drogon::k204NoContent);
+        response->addHeader("Tus-Resumable", tus_version);
+        response->addHeader("Tus-Version", tus_version);
+        response->addHeader("Tus-Extension", "creation,creation-with-upload,termination,expiration");
+        if (max_upload_bytes > 0) {
+            response->addHeader("Tus-Max-Size", std::to_string(max_upload_bytes));
+        }
+        return response;
+    });
+    app.registerHandler(api + "/uploads",
+                        [d](const HttpRequestPtr& request, Callback&& callback) {
+                            if (request->method() == drogon::Post) {
+                                d->upload(request, std::move(callback), [d](const Caller& c, const HttpRequestPtr& r) {
+                                    auto reply = d->service_.create_upload(c, r->getHeader("upload-length"),
+                                                                           r->getHeader("upload-metadata"));
+                                    // creation-with-upload: the first part can come with the POST.
+                                    if (reply.status == 201 && !r->body().empty()) {
+                                        const auto body = r->body();
+                                        auto part = d->service_.patch_upload(
+                                            c, reply.body.value("id", ""), "0", r->getHeader("content-type"),
+                                            std::span(reinterpret_cast<const std::byte*>(body.data()), body.size()));
+                                        if (part.status >= 300) {
+                                            return to_response(part);
+                                        }
+                                        reply.body = part.body;
+                                    }
+                                    auto response = upload_response(reply, true);
+                                    response->addHeader("Location", std::string(api_prefix) + "/uploads/" +
+                                                                        reply.body.value("id", std::string()));
+                                    return response;
+                                });
+                                return;
+                            }
+                            d->json(request, std::move(callback), [d, params = params_of(request)](const Caller& c) {
+                                return d->service_.list_uploads(c, params);
+                            });
+                        },
+                        {Get, Post});
+    app.registerHandler(
+        api + "/uploads/{id}",
+        [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
+            const auto method = request->method();
+            d->upload(request, std::move(callback), [d, id, method](const Caller& c, const HttpRequestPtr& r) {
+                if (method == drogon::Patch) {
+                    const auto body = r->body();
+                    return upload_response(d->service_.patch_upload(
+                                               c, id, r->getHeader("upload-offset"), r->getHeader("content-type"),
+                                               std::span(reinterpret_cast<const std::byte*>(body.data()), body.size())),
+                                           false);
+                }
+                if (method == drogon::Delete) {
+                    return upload_response(d->service_.delete_upload(c, id), false);
+                }
+                return upload_response(d->service_.get_upload(c, id), method == drogon::Get);
+            });
+        },
+        {Get, Head, Patch, Delete});
 }
 
 }  // namespace dc::keep::server

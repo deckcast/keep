@@ -9,6 +9,7 @@
 #include <deckcast/keep/api.hpp>
 #include <deckcast/keep/uploads.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -161,9 +162,13 @@ std::string year_month(std::int64_t ms) {
 #else
     gmtime_r(&seconds, &utc);
 #endif
-    std::array<char, 16> text{};
-    std::snprintf(text.data(), text.size(), "%04d/%02d", utc.tm_year + 1900, utc.tm_mon + 1);
-    return text.data();
+    const int year = std::clamp(utc.tm_year + 1900, 0, 9999);
+    const int month = std::clamp(utc.tm_mon + 1, 1, 12);
+    std::string text = std::to_string(year);
+    text.insert(0, 4 - text.size(), '0');
+    text += month < 10 ? "/0" : "/";
+    text += std::to_string(month);
+    return text;
 }
 
 /// Reads the metadata JSON of a row. Values that are not valid are left out.

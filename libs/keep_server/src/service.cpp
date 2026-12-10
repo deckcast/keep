@@ -654,7 +654,7 @@ Reply Service::list_jobs(const Caller& caller, const Params& params) {
         query.storage = storage.value();
     }
     query.before = before.value();
-    query.limit = static_cast<int>(std::clamp<std::int64_t>(limit.value(), 0, 1000));
+    query.limit = static_cast<int>(std::clamp<std::int64_t>(limit.value(), 1, 500));
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());

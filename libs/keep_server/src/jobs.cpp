@@ -257,6 +257,7 @@ Result<std::vector<Job>> list_jobs(db::Connection& connection, const JobQuery& q
     }
     std::string sql = "SELECT " + std::string(job_columns) + " FROM keep_job WHERE 1 = 1";
     std::vector<Value> values;
+    values.reserve(4);  // At most four filters. Also avoids a false -Wstringop-overflow of GCC 13 at -O3.
     if (query.state) {
         sql += " AND job_state = ?";
         values.emplace_back(static_cast<std::int64_t>(*query.state));

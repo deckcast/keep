@@ -29,7 +29,28 @@ The options `--server URL` and `--token TOKEN` replace these variables. Without 
 | `keepctl changes [AFTER]` | The asset changes after a change ID. |
 | `keepctl download FILE OUT [--range FIRST-LAST]` | Writes the content of a file, or a part of it, to `OUT`. |
 | `keepctl check-mounts` | Checks the mounts of the server now. Needs an admin token. |
+| `keepctl jobs [--state S] [--kind K] [--storage ID] [--before ID]` | Up to 100 jobs, newest first. |
+| `keepctl job ID` | One job with its progress and result. |
+| `keepctl scan STORAGE [--hash] [--register]` | Adds a scan job for a storage. Needs an admin token. |
+| `keepctl hash STORAGE [--all]` | Adds a hash check job for a storage. Needs an admin token. |
+| `keepctl cancel ID` | Cancels a job. Needs an admin token. |
+| `keepctl uploads [--all]` | Your uploads. `--all` gives the uploads of all tokens (admin). |
+| `keepctl upload FILE [OPTIONS]` | Sends a file in parts and writes the upload when it is finished. |
+| `keepctl cancel-upload UPLOAD` | Stops an upload and removes its part file. |
 
 The exit status is 0 when the server gives a 2xx status. It is 1 for other statuses and when the server cannot be reached, and 2 for a usage error.
 
-`keepctl download` keeps the full response in memory. Use it for tests and small files. Phase K2 adds streamed downloads.
+`keepctl download` keeps the full response in memory. Use it for tests and small files. Streamed downloads come with the download helpers of core phase A6.
+
+## 3 Uploads
+
+`keepctl upload` sends a file with the tus protocol. The options are:
+
+| Option | Meaning |
+| --- | --- |
+| `--title T`, `--kind K`, `--asset ID`, `--role R`, `--name N`, `--storage ID` | The metadata of the upload. See section 4.10 of [api.md](api.md). |
+| `--hash blake3:HEX` | The hash of the file. The server rejects the file when its hash is different. |
+| `--chunk BYTES` | The size of one part. Default: 8 MiB. It must not be more than `upload_chunk_bytes` of the server. |
+| `--resume UPLOAD` | Continues an upload. `keepctl` asks the server for the offset, then sends the rest. |
+
+When a part fails, `keepctl` writes the offset and the upload ID. Run the same command again with `--resume UPLOAD`.

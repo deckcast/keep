@@ -32,7 +32,8 @@ protected:
         ASSERT_TRUE(connection.ok()) << connection.error().message;
         db_ = std::move(connection).value();
         if (GetParam() != dc::db::Backend::sqlite) {
-            for (const char* table : {"keep_token", "dc_schema_version", "dc_module_version", "dc_change"}) {
+            for (const char* table :
+                 {"keep_job", "keep_upload", "keep_token", "dc_schema_version", "dc_module_version", "dc_change"}) {
                 auto dropped = db_->execute(dc::db::test::drop_sql(GetParam(), table));
                 ASSERT_TRUE(dropped.ok()) << table << ": " << dropped.error().message;
             }

@@ -155,7 +155,7 @@ Response:
 4. With `If-Range`, Keep sends the range only when the value is the same as the `ETag`. Otherwise it sends the full file.
 5. When the Keep host cannot read a replica, the status is 404. Use `POST /resolve` to find the sources.
 
-The `ETag` is the BLAKE3 hash of the file when the hash is known. Otherwise it is the size and the modification time. Phase K2 adds the BLAKE3 hashes and the `Repr-Digest` header.
+The `ETag` is the BLAKE3 hash of the file when the hash is known. Otherwise it is the size and the modification time. Phase K2 fills in the BLAKE3 hashes with the `hash` job. The `Digest` header comes with the download helpers of core phase A6.
 
 ### 4.8 Mount check
 
@@ -166,3 +166,73 @@ The `ETag` is the BLAKE3 hash of the file when the hash is known. Otherwise it i
 ```
 
 `keepd` also does this check each 60 s (the setting `check_mounts_seconds`).
+
+### 4.9 Jobs
+
+| Request | Role | Result |
+| --- | --- | --- |
+| `GET /jobs?state=S&kind=K&storage=ID&before=ID&limit=N` | reader | `{"items": [job...], "before": ID}`. Newest first. All parameters are optional. |
+| `GET /jobs/{id}` | reader | One job. |
+| `POST /jobs` | admin | Adds a queued job. Body: `{"kind": "scan", "storage": 2, "options": {"hash": true}}`. Status 201. |
+| `POST /jobs/{id}/cancel` | admin | Cancels the job. Gives the job. |
+
+A job:
+
+```json
+{"id": 14, "kind": "scan", "state": "running", "storage": 2, "options": {"hash": true},
+ "host": 1, "requested_by": "Admin", "done": 120, "total": 0,
+ "result": {}, "message": "", "cancel_requested": false,
+ "created_ms": 1796812504476, "started_ms": 1796812504500, "finished_ms": 0}
+```
+
+1. `done` and `total` give the progress. `total` is 0 while it is not known. `kind` is `scan` or `hash`. `state` is `queued`, `running`, `done`, `failed` or `cancelled`.
+2. Options of `scan`: `hash` (compute the hash of new and changed files) and `register` (make an asset of each new file). Options of `hash`: `all` (check all replicas, not only the replicas that were not verified for `verify_age_days`).
+3. `result` is the report of the job when it is finished. The `scan` report has `files`, `unchanged`, `changed`, `restored`, `corrupt`, `missing`, `moved`, `registered`, `part_files_removed`, `new_files` and `warnings`. The `hash` report has `checked`, `ok`, `corrupt`, `missing`, `filled` and `skipped`.
+4. To get the next page, send `before` of the response as `before`.
+5. A queued job becomes `cancelled` at once. A running job gets `cancel_requested`, and its worker stops it soon. A finished job gives status 409.
+6. Only a Keep host that mounts the storage online runs its jobs. `keepd` adds a `scan` job for each mounted storage each `scan_every_minutes`, and a `hash` job each `hash_every_hours`.
+7. A job changes the entity `job` in the change log, so that a client can show the progress.
+
+### 4.10 Uploads
+
+Uploads use the tus 1.0.0 protocol with the extensions `creation`, `creation-with-upload`, `termination` and `expiration`. A request with a `Tus-Resumable` header other than `1.0.0` gets status 412. Keep also takes requests without the header, so that a plain HTTP client can read an upload with `GET`. Each response has `Tus-Resumable: 1.0.0`.
+
+| Request | Role | Result |
+| --- | --- | --- |
+| `OPTIONS /uploads` | none | `Tus-Version`, `Tus-Extension` and `Tus-Max-Size`. |
+| `POST /uploads` | editor | Makes an upload. Status 201 and `Location: /api/v1/uploads/{id}`. |
+| `HEAD /uploads/{id}` | editor | `Upload-Offset` and `Upload-Length`. |
+| `PATCH /uploads/{id}` | editor | Adds a part. Status 204 and the new `Upload-Offset`. |
+| `DELETE /uploads/{id}` | editor | Stops the upload and removes its part file. Status 204. |
+| `GET /uploads/{id}` | editor | The upload as JSON. |
+| `GET /uploads?all=1&limit=N` | editor | `{"items": [upload...]}`: the uploads of the token, or of all tokens with `all=1` and an admin token. |
+
+`POST /uploads` needs `Upload-Length` (the size in bytes) and `Upload-Metadata`: pairs of a key and a base64 value, with commas between the pairs.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `filename` | yes | The file name, without folders. |
+| `kind` | no | The kind of a new asset. Default: from the extension. |
+| `title` | no | The title of a new asset. Default: the file name. |
+| `asset` | no | Add the file to this asset, not to a new asset. |
+| `role` | no | The role of the file. Default: `original`. |
+| `name` | no | The name of a sidecar file. |
+| `media_type` or `filetype` | no | The MIME type. Default: from the extension. |
+| `hash` | no | `blake3:` and 64 hex digits. When the hash of the file is different, the upload fails. |
+| `storage` | no | The ingest storage. Default: the first ingest storage that the Keep host mounts online. |
+
+1. A `PATCH` needs `Content-Type: application/offset+octet-stream` (else 415) and `Upload-Offset` equal to the current offset (else 409). A part can be at most the larger of `upload_chunk_bytes` and `max_body_bytes`.
+2. After a failure, send `HEAD` to get the offset, then send the rest.
+3. When the last part arrives, Keep computes the BLAKE3 hash, moves the file to `<yyyy>/<mm>/<asset uuid>/<file name>` on the ingest storage, and adds the asset, the file and a verified replica. Then the upload has the state `done` and gives `asset` and `file`.
+4. When the hash is different, or the file cannot be added, the state is `failed` and `message` tells why. The file does not stay in the library.
+5. A file larger than `upload_max_bytes` gives 413.
+6. An open upload with no new part for `upload_expire_hours` expires, and its part file is removed. `Upload-Expires` gives the time.
+
+An upload:
+
+```json
+{"id": "6f0c...", "storage": 2, "length": 1048576, "offset": 524288,
+ "metadata": {"filename": "song.flac", "role": "original", "title": "Song"},
+ "state": "open", "asset": null, "file": null, "message": "",
+ "created_ms": 1796812504476, "updated_ms": 1796812505000, "expires_ms": 1796898905000}
+```

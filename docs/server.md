@@ -39,7 +39,14 @@ The build makes `server/keepd` and `cli/keepctl`. Set `KEEP_BUILD_SERVER=OFF` to
 | `io_threads` | `0` | The number of HTTP threads. `0` gives one thread for each CPU. |
 | `host_name` | the computer name | The name of the Keep host in the database. |
 | `check_mounts_seconds` | `60` | The time between two mount checks: 5 to 86400. |
-| `max_body_bytes` | `1048576` | The largest request body. |
+| `max_body_bytes` | `1048576` | The largest JSON request body. |
+| `job_threads` | `2` | The number of job worker threads: 1 to 64. |
+| `scan_every_minutes` | `60` | The time between two scheduled `scan` jobs of a storage. `0` stops the schedule. |
+| `hash_every_hours` | `24` | The time between two scheduled `hash` jobs of a storage. `0` stops the schedule. |
+| `verify_age_days` | `30` | A `hash` job checks the replicas that were not verified for this time. |
+| `upload_max_bytes` | `0` | The largest upload. `0` gives no limit. |
+| `upload_chunk_bytes` | `67108864` | The largest part of an upload: 64 KiB to 4 GiB. When `max_body_bytes` is larger, it is the limit. |
+| `upload_expire_hours` | `24` | An upload with no new part for this time expires: 1 to 8760. |
 
 An unknown key is an error, so that `keepd` does not ignore a spelling mistake.
 
@@ -80,9 +87,11 @@ At the start, `keepd`:
 3. Adds or updates its host.
 4. Listens on the address and the port.
 5. Checks its mounts, then checks them again each `check_mounts_seconds`.
+6. Sets the jobs that were running on this host to `failed`, and starts the job threads.
+7. Each minute, adds the scheduled `scan` and `hash` jobs, and ends the expired uploads.
 
 The HTTP threads only read requests and send responses. The database operations run on the worker threads. Each worker uses its own database connection from a pool. When a request changes a storage or a mount, all connections read the mounts again before their next request.
 
 ## 6 Benchmarks
 
-`keep_server_bench` measures the handlers without HTTP on a library of 2000 tracks: the token check, an asset page, `POST /resolve` of 1, 100 and 1000 files, and the plan of a download. CI runs it on each pull request and compares the result with `main`.
+`keep_server_bench` measures the handlers without HTTP on a library of 2000 tracks: the token check, an asset page, `POST /resolve` of 1, 100 and 1000 files, the plan of a download, an upload part of 64 KiB and 1 MiB, and the life of one job (add, claim, progress, finish). CI runs it on each pull request and compares the result with `main`.

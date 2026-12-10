@@ -3,11 +3,15 @@
 #include <deckcast/assets/paths.hpp>
 #include <deckcast/base/path.hpp>
 #include <deckcast/db/changes.hpp>
+#include <deckcast/keep/jobs.hpp>
+#include <deckcast/keep/runner.hpp>
 #include <deckcast/keep/service.hpp>
 #include <deckcast/keep/tokens.hpp>
+#include <deckcast/keep/uploads.hpp>
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <filesystem>
 #include <system_error>
 
@@ -47,6 +51,12 @@ Result<std::int64_t> int_param(const Params& params, std::string_view name, std:
         return *value;
     }
     return Error{ErrorCode::invalid_argument, "The parameter \"" + std::string(name) + "\" is not an integer."};
+}
+
+/// Gives the time now in milliseconds since 1970.
+std::int64_t detail_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+        .count();
 }
 
 /// Parses a JSON body. A bad body gives an invalid_argument error.
@@ -604,6 +614,263 @@ Reply Service::check_mounts() {
         items.push_back(json{{"storage", c.storage}, {"state", assets::to_string(c.state)}, {"message", c.message}});
     }
     return Reply{200, json{{"items", std::move(items)}}};
+}
+
+/// Keeps the two pointers.
+void Service::attach(JobRunner* runner, Uploads* uploads) noexcept {
+    runner_ = runner;
+    uploads_ = uploads;
+}
+
+/// Reads the filters and runs list_jobs().
+Reply Service::list_jobs(const Caller& caller, const Params& params) {
+    if (auto denied = require(caller, Role::reader)) {
+        return *denied;
+    }
+    JobQuery query;
+    if (auto it = params.find("state"); it != params.end() && !it->second.empty()) {
+        auto state = parse_job_state(it->second);
+        if (!state) {
+            return fail(state.error());
+        }
+        query.state = state.value();
+    }
+    if (auto it = params.find("kind"); it != params.end() && !it->second.empty()) {
+        auto kind = parse_job_kind(it->second);
+        if (!kind) {
+            return fail(kind.error());
+        }
+        query.kind = kind.value();
+    }
+    auto storage = int_param(params, "storage", 0);
+    auto before = int_param(params, "before", 0);
+    auto limit = int_param(params, "limit", 100);
+    for (const auto* value : {&storage, &before, &limit}) {
+        if (!*value) {
+            return fail(value->error());
+        }
+    }
+    if (storage.value() > 0) {
+        query.storage = storage.value();
+    }
+    query.before = before.value();
+    query.limit = static_cast<int>(std::clamp<std::int64_t>(limit.value(), 1, 500));
+    auto lease = pool_.acquire();
+    if (!lease) {
+        return fail(lease.error());
+    }
+    auto jobs = keep::list_jobs(lease.value()->connection(), query);
+    if (!jobs) {
+        return fail(jobs.error());
+    }
+    json items = json::array();
+    for (const auto& job : jobs.value()) {
+        items.push_back(to_json(job));
+    }
+    json body{{"items", items}};
+    if (static_cast<int>(jobs.value().size()) == query.limit) {
+        body["before"] = jobs.value().back().id;
+    }
+    return Reply{200, body};
+}
+
+/// Finds one job.
+Reply Service::get_job(const Caller& caller, std::int64_t id) {
+    if (auto denied = require(caller, Role::reader)) {
+        return *denied;
+    }
+    auto lease = pool_.acquire();
+    if (!lease) {
+        return fail(lease.error());
+    }
+    auto job = find_job(lease.value()->connection(), id);
+    if (!job) {
+        return fail(job.error());
+    }
+    if (!job.value()) {
+        return fail(404, "not_found", "The job does not exist.");
+    }
+    return Reply{200, to_json(*job.value())};
+}
+
+/// Checks the body and the storage, adds the job and wakes the runner.
+Reply Service::add_job(const Caller& caller, std::string_view body) {
+    if (auto denied = require(caller, Role::admin)) {
+        return *denied;
+    }
+    auto j = parse_body(body);
+    if (!j) {
+        return fail(j.error());
+    }
+    if (!j.value().is_object() || !j.value().contains("kind") || !j.value()["kind"].is_string()) {
+        return fail(400, "invalid_argument", "The body needs \"kind\": \"scan\" or \"hash\".");
+    }
+    auto kind = parse_job_kind(j.value()["kind"].get<std::string>());
+    if (!kind) {
+        return fail(kind.error());
+    }
+    if (!j.value().contains("storage") || !j.value()["storage"].is_number_integer()) {
+        return fail(400, "invalid_argument", "The body needs \"storage\": the ID of a storage.");
+    }
+    const auto storage = j.value()["storage"].get<std::int64_t>();
+    json options = j.value().value("options", json::object());
+    if (!options.is_object()) {
+        return fail(400, "invalid_argument", "\"options\" must be an object.");
+    }
+    auto lease = pool_.acquire();
+    if (!lease) {
+        return fail(lease.error());
+    }
+    auto found = lease.value()->find_storage(storage);
+    if (!found) {
+        return fail(found.error());
+    }
+    if (!found.value()) {
+        return fail(404, "not_found", "The storage does not exist.");
+    }
+    auto id = enqueue_job(lease.value()->connection(), kind.value(), storage, options, caller.name);
+    if (!id) {
+        return fail(id.error());
+    }
+    auto job = find_job(lease.value()->connection(), id.value());
+    if (!job || !job.value()) {
+        return fail(job ? Error{ErrorCode::internal, "The new job is gone."} : job.error());
+    }
+    if (runner_ != nullptr) {
+        runner_->wake();
+    }
+    return Reply{201, to_json(*job.value())};
+}
+
+/// Sets the cancel flag in the table, and tells the runner of this process.
+Reply Service::cancel_job(const Caller& caller, std::int64_t id) {
+    if (auto denied = require(caller, Role::admin)) {
+        return *denied;
+    }
+    auto lease = pool_.acquire();
+    if (!lease) {
+        return fail(lease.error());
+    }
+    auto state = request_cancel(lease.value()->connection(), id, detail_now_ms());
+    if (!state) {
+        return fail(state.error());
+    }
+    if (runner_ != nullptr) {
+        runner_->cancel(id);
+    }
+    auto job = find_job(lease.value()->connection(), id);
+    if (!job || !job.value()) {
+        return fail(job ? Error{ErrorCode::not_found, "The job does not exist."} : job.error());
+    }
+    return Reply{200, to_json(*job.value())};
+}
+
+/// Reads the length and the metadata, and makes the upload.
+Reply Service::create_upload(const Caller& caller, std::string_view length, std::string_view metadata) {
+    if (auto denied = require(caller, Role::editor)) {
+        return *denied;
+    }
+    if (uploads_ == nullptr) {
+        return fail(501, "unsupported", "This server does not take uploads.");
+    }
+    const auto size = to_int(length);
+    if (!size || *size < 0) {
+        return fail(400, "invalid_argument",
+                    "Upload-Length must be the size of the file in bytes. "
+                    "Deferred lengths are not supported.");
+    }
+    const auto max = uploads_->settings().max_size;
+    if (max > 0 && static_cast<std::uint64_t>(*size) > max) {
+        return fail(413, "too_large", "The file is larger than " + std::to_string(max) + " bytes.");
+    }
+    auto parsed = parse_upload_metadata(metadata);
+    if (!parsed) {
+        return fail(parsed.error());
+    }
+    auto upload = uploads_->create(caller.token, static_cast<std::uint64_t>(*size), parsed.value());
+    if (!upload) {
+        return fail(upload.error());
+    }
+    return Reply{201, to_json(upload.value())};
+}
+
+/// Finds the upload of the caller. An admin sees all uploads.
+Reply Service::get_upload(const Caller& caller, std::string_view uuid) {
+    if (auto denied = require(caller, Role::editor)) {
+        return *denied;
+    }
+    if (uploads_ == nullptr) {
+        return fail(501, "unsupported", "This server does not take uploads.");
+    }
+    auto upload = uploads_->find(uuid, caller.token, permits(caller.role, Role::admin));
+    if (!upload) {
+        return fail(upload.error());
+    }
+    return Reply{200, to_json(upload.value())};
+}
+
+/// Lists the uploads of the caller, or all uploads for an admin with all=1.
+Reply Service::list_uploads(const Caller& caller, const Params& params) {
+    if (auto denied = require(caller, Role::editor)) {
+        return *denied;
+    }
+    if (uploads_ == nullptr) {
+        return fail(501, "unsupported", "This server does not take uploads.");
+    }
+    const auto all_param = params.find("all");
+    const bool all = all_param != params.end() && all_param->second == "1" && permits(caller.role, Role::admin);
+    auto limit = int_param(params, "limit", 100);
+    if (!limit) {
+        return fail(limit.error());
+    }
+    auto uploads =
+        uploads_->list(caller.token, all, static_cast<int>(std::clamp<std::int64_t>(limit.value(), 0, 1000)));
+    if (!uploads) {
+        return fail(uploads.error());
+    }
+    json items = json::array();
+    for (const auto& u : uploads.value()) {
+        items.push_back(to_json(u));
+    }
+    return Reply{200, json{{"items", items}}};
+}
+
+/// Checks the content type and the offset, and adds the part.
+Reply Service::patch_upload(const Caller& caller, std::string_view uuid, std::string_view offset,
+                            std::string_view content_type, std::span<const std::byte> data) {
+    if (auto denied = require(caller, Role::editor)) {
+        return *denied;
+    }
+    if (uploads_ == nullptr) {
+        return fail(501, "unsupported", "This server does not take uploads.");
+    }
+    if (content_type.substr(0, content_type.find(';')) != "application/offset+octet-stream") {
+        return fail(415, "unsupported_media_type", "The content type must be application/offset+octet-stream.");
+    }
+    const auto at = to_int(offset);
+    if (!at || *at < 0) {
+        return fail(400, "invalid_argument", "Upload-Offset must be a byte offset.");
+    }
+    auto upload =
+        uploads_->append(uuid, caller.token, permits(caller.role, Role::admin), static_cast<std::uint64_t>(*at), data);
+    if (!upload) {
+        return fail(upload.error());
+    }
+    return Reply{204, to_json(upload.value())};
+}
+
+/// Ends the upload.
+Reply Service::delete_upload(const Caller& caller, std::string_view uuid) {
+    if (auto denied = require(caller, Role::editor)) {
+        return *denied;
+    }
+    if (uploads_ == nullptr) {
+        return fail(501, "unsupported", "This server does not take uploads.");
+    }
+    if (auto ended = uploads_->terminate(uuid, caller.token, permits(caller.role, Role::admin)); !ended) {
+        return fail(ended.error());
+    }
+    return Reply{204, json::object()};
 }
 
 }  // namespace dc::keep

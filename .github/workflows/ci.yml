@@ -142,6 +142,12 @@ jobs:
           restore-keys: |
             vcpkg-pkgs-${{ env.VCPKG_TAG }}-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json') }}-
             vcpkg-pkgs-${{ env.VCPKG_TAG }}-${{ matrix.triplet }}-
+      # A partial cache comes from a failed or cancelled run. Its extracted tools can be incomplete
+      # (for example a cmake.exe that was cut off), so vcpkg extracts them again from the archives.
+      - name: Remove extracted vcpkg tools of a partial cache
+        if: contains(steps.vcpkg-pkgs.outputs.cache-matched-key, '-partial-')
+        shell: bash
+        run: rm -rf vcpkg-downloads/tools vcpkg-downloads/temp
       - name: Count vcpkg cache files
         id: vcpkg-before
         shell: bash
@@ -209,6 +215,10 @@ jobs:
             ${{ github.workspace }}/vcpkg-cache
             ${{ github.workspace }}/vcpkg-downloads
           key: vcpkg-pkgs-${{ env.VCPKG_TAG }}-${{ matrix.triplet }}-${{ hashFiles('vcpkg.json') }}-full
+      - name: Remove incomplete vcpkg downloads
+        if: (failure() || cancelled()) && steps.vcpkg-after.outputs.changed == 'true'
+        shell: bash
+        run: rm -rf vcpkg-downloads/tools vcpkg-downloads/temp
       - name: Save partial vcpkg packages
         if: (failure() || cancelled()) && steps.vcpkg-after.outputs.changed == 'true'
         uses: actions/cache/save@v4

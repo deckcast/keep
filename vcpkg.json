@@ -9,6 +9,7 @@
     "nlohmann-json",
     "benchmark",
     "gtest",
+    "blake3",
     {
       "name": "sqlite3",
       "features": [

@@ -92,6 +92,7 @@ Keep listens on HTTPS only, except on `127.0.0.1` for the one-computer deploymen
 | `GET /assets/{id}` | The asset, its files and the replicas of each file. |
 | `GET /files/{id}` | The file and its replicas. |
 | `GET /storages`, `GET /storages/{id}` | Storages, with the number and size of their replicas. |
+| `GET /volumes`, `GET /volumes/{id}` | Volumes, with their members, the prefix of each channel, and the result of `check_volume()`. |
 | `GET /hosts`, `GET /hosts/{id}/mounts` | Hosts and their mounts, with the state and the time of the last check. |
 | `POST /resolve` | Body: a host ID and up to 1000 file IDs. Answer: for each file, the path on that host, or the sources when the host cannot read it. Uses `resolve_many()`. |
 | `GET /changes?after=` | The changes of the module `assets` from the change log, so that a client can update its view. |
@@ -121,12 +122,12 @@ The receiving host writes `<rel_path>.deckcast-part`, checks the hash, renames t
 
 Uploads use the tus 1.0 resumable upload protocol, so that a large video file can continue after a network failure:
 
-1. `POST /uploads` with `Upload-Length` and `Upload-Metadata` (file name, asset kind, title, optional asset ID and role, optional BLAKE3 hash). The answer has the upload URL.
+1. `POST /uploads` with `Upload-Length` and `Upload-Metadata` (file name, asset kind, title, optional asset ID and role, optional channel, optional BLAKE3 hash). The answer has the upload URL.
 2. `PATCH /uploads/{id}` with `Upload-Offset` sends the next part. `HEAD /uploads/{id}` gives the offset after a failure.
 3. Keep writes the parts to `<ingest root>/.deckcast-uploads/<upload uuid>.part`.
 4. At the end, Keep computes the hash. When the client sent a hash and it is different, the upload fails. Otherwise Keep moves the file to its path on the ingest storage, adds the asset (or the file of an existing asset) and the replica, and starts the cataloguing jobs of the file.
 
-The path on the ingest storage is `<yyyy>/<mm>/<asset uuid>/<file name>`, so that two uploads with the same name do not collide. A later job can move the file to the library storage.
+The path on the ingest storage is `<channel prefix><yyyy>/<mm>/<asset uuid>/<file name>`. The channel prefix comes from the volume of the ingest storage (section 18.2 of the specification): the prefix of the channel of the upload, or the shared prefix when the upload has no channel. A storage that is not in a volume has no prefix, so that two uploads with the same name do not collide. A later job can move the file to the library storage.
 
 An upload that has no new part for 24 hours expires and its part file is removed.
 
@@ -137,6 +138,7 @@ An upload that has no new part for 24 hours expires and its part file is removed
 | `POST /storages`, `PUT /storages/{id}`, `DELETE /storages/{id}` | Add, change and remove storages. |
 | `PUT /hosts/{id}/mounts/{storage}` | Set the mount of a host. |
 | `POST /storages/{id}/prepare` | Writes the marker on the Keep host (`prepare_root()`). |
+| `POST /volumes`, `PUT /volumes/{id}`, `DELETE /volumes/{id}` | Add, change and remove volumes, their members and their channel prefixes. |
 | `PUT /assets/{id}`, `DELETE /assets/{id}` | Change or remove an asset. Remove marks it `deleted`. A clean-up job removes the files later. |
 | `POST /jobs` | Start a job (section 5). |
 
@@ -153,6 +155,7 @@ Keep runs jobs in a pool of worker threads. A job is a row in the table `keep_jo
 | `copy` | One copy between two storages that the Keep host mounts, or a download job of an engine. |
 | `evict` | Apply the cache policy of a cache storage (section 7.4 of the specification). |
 | `convert` | Make `house` and `proxy` files with `dc_media` (phase K4). |
+| `volume-sync` | `plan_volume_sync()` for one volume, then the copies. Runs after an upload, after a scan of a member, and each night. |
 | `cleanup` | Remove the files of `deleted` assets after a delay (7 days by default), and expired uploads. Abort multipart uploads to object storage that are older than 24 hours. |
 | `backup` | Run one backup plan: the database archive, the asset copies and the settings files (section 17 of the specification). The scheduler adds this job at the `next_run_ms` of each enabled plan. |
 | `backup-verify` | Read a sample of the backup replicas of a plan and compare their hashes. Each week. |
@@ -178,12 +181,19 @@ The desktop client `keep` uses `dc_ui` and the HTTPS API only. It has these view
 
 | View | Contents |
 | --- | --- |
-| Storages | Each storage with its kind, purposes, priority, size used, quota and the state of its mount on each host. A NAS that is offline on one engine shows on that row. |
-| Hosts | Each host with its role, the time it was last seen, its mounts and their roots. |
-| Assets | A table with search and filters (kind, state, storage, "no copy on host X"). A detail pane with the files and the replicas of each file, their states and when they were verified. |
-| Uploads | Drop files on the window to upload them. A progress bar for each file. |
+| Assets | A table with search and filters (kind, state, volume, channel, "no copy on host X"). Each row shows the number of present copies. A detail pane shows the files and the replicas of each file, their states and when they were verified, and the path that each host gets from resolve. |
+| Volumes | The volumes (section 18 of the specification) and, below them, the engine caches. For the selected volume: its members with their location, priority, size used and copy count; the prefix of each channel; and the mount state of each member on each host. A member that is offline on one host shows as a notice with the member that the host reads in its place. |
+| Uploads | Drop files on any view to upload them. Before an upload starts, the person sets the title, the kind, the channel, and a new or existing asset with a role. A progress bar for each file, with the paused, failed and finished uploads. |
 | Jobs | Running and recent jobs, with progress and the result. Buttons to start a scan, a hash check or a clean-up. |
 | Backups | The backup plans, their schedule, target, last run, next run and archives. A button to run a plan now. A warning when the last run of a plan failed or is older than two schedule intervals. |
+
+The look:
+
+1. The client uses the `dc_ui` theme in dark and light mode. Admin tools of the suite, Keep first, use the red accent of the theme (`#FF3B5C` in dark mode, `#D11F45` in light mode) by default. A setting can change the accent.
+2. Red also shows errors (failed, offline, corrupt). Thus progress bars and size bars use a neutral color, and each state has a text label, not only a color.
+3. A sidebar on the left gives the views, with a badge for the problems of each view: Assets, Volumes, Jobs, Uploads and Backups.
+
+The [UI workshop canvas](https://claude.ai/artifact/Stw3eUfntNwU8RZ38PkL58) has the mockups of all views in both modes.
 
 `keepctl` gives the same operations as text commands, for example `keepctl storages`, `keepctl scan <storage>`, `keepctl upload <file>` and `keepctl resolve <host id> <file id>`.
 
@@ -223,6 +233,7 @@ keep/
 | K4 | The desktop client, `convert` jobs for house and proxy files, the container image | `dc_ui` widgets, `dc_media` video encode |
 | K5 | Object storages: add and check S3 storages, scan them, copy to and from them, downloads through Keep or with presigned URLs | core phase A5 (`dc_object`) |
 | K6 | Backups: plans, the scheduler, the `backup`, `backup-verify` and `restore-test` jobs, encryption, retention, the backup API, `keepctl restore-db` | core phase A6, K5 |
+| K7 | Volumes: the volume API and view, channel prefixes for uploads, the `volume-sync` job | core phase A7, K3 (K5 for S3 members) |
 
 ## 10 Open points
 

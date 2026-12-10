@@ -6,6 +6,7 @@
 
 #include <deckcast/assets/identity.hpp>
 #include <deckcast/assets/store.hpp>
+#include <deckcast/base/about.hpp>
 #include <deckcast/base/folders.hpp>
 #include <deckcast/base/path.hpp>
 #include <deckcast/db/profile.hpp>
@@ -26,6 +27,11 @@
 
 #include "http.hpp"
 
+namespace dc::keep {
+/// Gives the About data of keepd. dc_add_about in server/CMakeLists.txt makes it at build time.
+dc::AboutInfo about_info();
+}  // namespace dc::keep
+
 namespace {
 
 using namespace dc;
@@ -37,6 +43,8 @@ struct Options {
     keep::Role token_role{keep::Role::reader};    ///< --role ROLE.
     std::optional<assets::HostId> token_host;     ///< --host ID.
     bool help{false};                             ///< --help.
+    bool version{false};                          ///< --version.
+    bool licenses{false};                         ///< --licenses.
 };
 
 /// Prints the usage text.
@@ -44,10 +52,13 @@ void print_usage() {
     std::puts(
         "Usage: keepd [--config FILE]\n"
         "       keepd [--config FILE] --create-token NAME --role reader|editor|admin|host [--host ID]\n"
+        "       keepd --version | --licenses\n"
         "\n"
         "Without --config, keepd reads keepd.json in the system settings folder when it exists.\n"
         "--create-token writes a new token to the standard output and stops. Keep the token secret:\n"
-        "the database keeps only its hash.");
+        "the database keeps only its hash.\n"
+        "--version writes the version, the source code URL and the third-party components.\n"
+        "--licenses writes the full licence text and the notice of each third-party component.");
 }
 
 /// Reads the command line. Gives an error for an unknown or incomplete option.
@@ -58,6 +69,10 @@ Result<Options> parse_options(const std::vector<std::string_view>& args) {
         const bool has_value = i + 1 < args.size();
         if (arg == "--help" || arg == "-h") {
             o.help = true;
+        } else if (arg == "--version") {
+            o.version = true;
+        } else if (arg == "--licenses" || arg == "--licences") {
+            o.licenses = true;
         } else if (arg == "--config" && has_value) {
             o.config = path_from_utf8(args[++i]);
         } else if (arg == "--create-token" && has_value) {
@@ -211,6 +226,14 @@ int main(int argc, char** argv) {
     }
     if (options.value().help) {
         print_usage();
+        return 0;
+    }
+    if (options.value().version) {
+        std::fputs(dc::format_about(dc::keep::about_info()).c_str(), stdout);
+        return 0;
+    }
+    if (options.value().licenses) {
+        std::fputs(dc::format_notices(dc::keep::about_info()).c_str(), stdout);
         return 0;
     }
     return run(options.value());

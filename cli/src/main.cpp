@@ -4,6 +4,7 @@
 /// @file
 /// keepctl: the command-line client of DeckCast Keep. See docs/keepctl.md.
 
+#include <deckcast/base/about.hpp>
 #include <deckcast/keep/api.hpp>
 
 #include <drogon/HttpClient.h>
@@ -17,6 +18,11 @@
 #include <string_view>
 #include <vector>
 
+namespace dc::keep {
+/// Gives the About data of keepctl. dc_add_about in cli/CMakeLists.txt makes it at build time.
+dc::AboutInfo about_info();
+}  // namespace dc::keep
+
 namespace {
 
 using drogon::HttpClient;
@@ -26,6 +32,7 @@ using nlohmann::json;
 /// The usage text.
 constexpr const char* usage =
     "Usage: keepctl [--server URL] [--token TOKEN] COMMAND [ARGUMENTS]\n"
+    "       keepctl --version | --licenses\n"
     "\n"
     "The server and the token come from the options, or from KEEP_URL and KEEP_TOKEN.\n"
     "\n"
@@ -204,6 +211,12 @@ int main(int argc, char** argv) {
             token = argv[++i];
         } else if (a == "--help" || a == "-h") {
             std::fputs(usage, stdout);
+            return 0;
+        } else if (a == "--version") {
+            std::fputs(dc::format_about(dc::keep::about_info()).c_str(), stdout);
+            return 0;
+        } else if (a == "--licenses" || a == "--licences") {
+            std::fputs(dc::format_notices(dc::keep::about_info()).c_str(), stdout);
             return 0;
         } else {
             rest.emplace_back(a);

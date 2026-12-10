@@ -15,6 +15,8 @@ The options `--server URL` and `--token TOKEN` replace these variables. Without 
 
 | Command | Result |
 | --- | --- |
+| `keepctl --version` | The version, the source code URL, the licence and the third-party components. |
+| `keepctl --licenses` | The full licence text and the notice of each third-party component. |
 | `keepctl status` | The API version and the host of the server. |
 | `keepctl assets [TEXT] [--after ID]` | Up to 100 assets whose title contains the text. |
 | `keepctl asset ID` | One asset with its files and replicas. |

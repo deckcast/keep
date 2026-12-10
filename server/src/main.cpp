@@ -10,12 +10,15 @@
 #include <deckcast/base/path.hpp>
 #include <deckcast/db/profile.hpp>
 #include <deckcast/keep/pool.hpp>
+#include <deckcast/keep/runner.hpp>
 #include <deckcast/keep/service.hpp>
 #include <deckcast/keep/settings.hpp>
 #include <deckcast/keep/tokens.hpp>
+#include <deckcast/keep/uploads.hpp>
 
 #include <drogon/drogon.h>
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
@@ -172,16 +175,33 @@ int run(const Options& options) {
         self = registered.value();
     }
 
-    keep::Service service(*pool.value(), self, host_uuid);
-    trantor::ConcurrentTaskQueue workers(settings.value().workers, "keep-workers");
-    keep::server::register_routes(service, workers);
-
     const auto& s = settings.value();
+    keep::Service service(*pool.value(), self, host_uuid);
+    keep::RunnerSettings runner_settings;
+    runner_settings.threads = s.job_threads;
+    runner_settings.scan_every_ms = std::int64_t{s.scan_every_minutes} * 60000;
+    runner_settings.hash_every_ms = std::int64_t{s.hash_every_hours} * 3600000;
+    runner_settings.verify_age_ms = std::int64_t{s.verify_age_days} * 86400000;
+    keep::JobRunner runner(*pool.value(), self, runner_settings);
+    keep::UploadSettings upload_settings;
+    upload_settings.max_size = s.upload_max_bytes;
+    upload_settings.expire_ms = std::int64_t{s.upload_expire_hours} * 3600000;
+    keep::Uploads uploads(*pool.value(), self, upload_settings);
+    service.attach(&runner, &uploads);
+    if (auto started = runner.start(); !started) {
+        return fail("jobs", started.error());
+    }
+    trantor::ConcurrentTaskQueue workers(s.workers, "keep-workers");
+    keep::server::register_routes(service, workers, s.max_body_bytes, s.upload_max_bytes);
+
     auto& app = drogon::app();
     const bool tls = !s.tls_cert.empty();
     app.addListener(s.listen, s.port, tls, path_to_utf8(s.tls_cert), path_to_utf8(s.tls_key));
     app.setThreadNum(s.io_threads);
-    app.setClientMaxBodySize(static_cast<std::size_t>(s.max_body_bytes));
+    // The largest body is a part of an upload. register_routes() limits the JSON bodies.
+    app.setClientMaxBodySize(static_cast<std::size_t>(std::max(s.max_body_bytes, s.upload_chunk_bytes)));
+    // Bodies over 1 MiB go to a temporary file, not to memory.
+    app.setClientMaxMemoryBodySize(std::size_t{1} << 20);
     app.setServerHeaderField("keepd");
     // The first mount check runs when the event loop starts; then each check_mounts_seconds.
     app.getLoop()->queueInLoop(
@@ -189,11 +209,19 @@ int run(const Options& options) {
     app.getLoop()->runEvery(static_cast<double>(s.check_mounts_seconds), [&service, &workers] {
         workers.runTaskInQueue([&service] { (void)service.check_mounts(); });
     });
+    // The schedule of scans and hash jobs, and the expiry of old uploads, each minute.
+    app.getLoop()->runEvery(60.0, [&runner, &uploads, &workers] {
+        workers.runTaskInQueue([&runner, &uploads] {
+            (void)runner.schedule(now_ms());
+            (void)uploads.expire(now_ms());
+        });
+    });
     if (!tls && !keep::is_loopback(s.listen)) {
         LOG_WARN << "keepd listens without TLS (allow_plain_http). A TLS proxy must be in front of keepd.";
     }
     LOG_INFO << "keepd listens on " << s.listen << ":" << s.port << " as host " << self << " (" << host_uuid << ")";
     app.run();
+    runner.stop();
     workers.stop();
     return 0;
 }

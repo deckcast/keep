@@ -11,6 +11,9 @@
 #include <deckcast/keep/api.hpp>
 #include <deckcast/keep/pool.hpp>
 
+#include <cstddef>
+#include <span>
+
 #include <nlohmann/json.hpp>
 
 #include <cstdint>
@@ -22,6 +25,9 @@
 #include <variant>
 
 namespace dc::keep {
+
+class JobRunner;
+class Uploads;
 
 /// The answer of a handler: an HTTP status and a JSON body.
 struct Reply {
@@ -118,10 +124,45 @@ public:
     /// Checks the mounts of the Keep host, and tells the pool. keepd runs it each 60 s.
     [[nodiscard]] Reply check_mounts();
 
+    /// Connects the job runner and the uploads. Without them, the job and upload handlers give 501.
+    void attach(JobRunner* runner, Uploads* uploads) noexcept;
+
+    /// GET /jobs: one page of jobs, newest first. Parameters: state, kind, storage, before, limit.
+    [[nodiscard]] Reply list_jobs(const Caller& caller, const Params& params);
+
+    /// GET /jobs/{id}: one job.
+    [[nodiscard]] Reply get_job(const Caller& caller, std::int64_t id);
+
+    /// POST /jobs: {"kind": "scan" or "hash", "storage": id, "options": {...}} adds a job (admin).
+    [[nodiscard]] Reply add_job(const Caller& caller, std::string_view body);
+
+    /// POST /jobs/{id}/cancel: stops a queued or running job (admin).
+    [[nodiscard]] Reply cancel_job(const Caller& caller, std::int64_t id);
+
+    /// POST /uploads: makes an upload from the headers Upload-Length and Upload-Metadata (editor).
+    /// The reply has status 201 and the upload as JSON.
+    [[nodiscard]] Reply create_upload(const Caller& caller, std::string_view length, std::string_view metadata);
+
+    /// HEAD /uploads/{id} and GET /uploads/{id}: the upload, with its offset.
+    [[nodiscard]] Reply get_upload(const Caller& caller, std::string_view uuid);
+
+    /// GET /uploads: the uploads of the token, or of all tokens for an admin.
+    [[nodiscard]] Reply list_uploads(const Caller& caller, const Params& params);
+
+    /// PATCH /uploads/{id}: adds a part at the offset of the header Upload-Offset. The content type
+    /// must be application/offset+octet-stream. The reply has status 204 and the upload as JSON.
+    [[nodiscard]] Reply patch_upload(const Caller& caller, std::string_view uuid, std::string_view offset,
+                                     std::string_view content_type, std::span<const std::byte> data);
+
+    /// DELETE /uploads/{id}: ends an open upload and removes its part file. Status 204.
+    [[nodiscard]] Reply delete_upload(const Caller& caller, std::string_view uuid);
+
 private:
     StorePool& pool_;
     assets::HostId self_;
     std::string host_uuid_;
+    JobRunner* runner_{nullptr};
+    Uploads* uploads_{nullptr};
 };
 
 /// The largest number of files in one POST /resolve.

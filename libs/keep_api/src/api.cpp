@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/keep/api.hpp>
 
+#include <deckcast/base/types.hpp>
+
 #include <algorithm>
 
 #include <array>
@@ -15,7 +17,7 @@ namespace {
 using json = nlohmann::json;
 
 /// The purpose flags and their names, in the order of the flags.
-constexpr std::array<std::pair<std::uint32_t, const char*>, 5> purpose_names = {{
+constexpr std::array<std::pair<u32, const char*>, 5> purpose_names = {{
     {assets::purpose_library, "library"},
     {assets::purpose_ingest, "ingest"},
     {assets::purpose_cache, "cache"},
@@ -35,11 +37,11 @@ Result<E> parse_enum(std::string_view text, int first, int last, const char* wha
 }
 
 /// Reads an unsigned decimal number. Gives no value for an empty or bad text.
-std::optional<std::uint64_t> read_number(std::string_view text) {
+std::optional<u64> read_number(std::string_view text) {
     if (text.empty()) {
         return std::nullopt;
     }
-    std::uint64_t value = 0;
+    u64 value = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
     if (ec != std::errc{} || end != text.data() + text.size()) {
         return std::nullopt;
@@ -119,7 +121,7 @@ Result<assets::StorageKind> parse_storage_kind(std::string_view text) {
 }
 
 /// Lists the names of the set flags.
-json purposes_json(std::uint32_t purposes) {
+json purposes_json(u32 purposes) {
     json out = json::array();
     for (const auto& [flag, name] : purpose_names) {
         if ((purposes & flag) != 0) {
@@ -130,11 +132,11 @@ json purposes_json(std::uint32_t purposes) {
 }
 
 /// Sets the flag of each name.
-Result<std::uint32_t> parse_purposes(const json& list) {
+Result<u32> parse_purposes(const json& list) {
     if (!list.is_array()) {
         return Error{ErrorCode::invalid_argument, "\"purposes\" must be a list of names."};
     }
-    std::uint32_t out = 0;
+    u32 out = 0;
     for (const auto& item : list) {
         bool found = false;
         if (item.is_string()) {
@@ -253,10 +255,10 @@ Result<assets::Storage> storage_from_json(const json& j, assets::Storage base) {
         }
         if (j.contains("owner_host")) {
             const auto& owner = j.at("owner_host");
-            base.owner_host = owner.is_null() ? std::nullopt : std::optional<assets::HostId>(owner.get<std::int64_t>());
+            base.owner_host = owner.is_null() ? std::nullopt : std::optional<assets::HostId>(owner.get<s64>());
         }
         if (j.contains("quota_bytes")) {
-            base.quota_bytes = j.at("quota_bytes").get<std::int64_t>();
+            base.quota_bytes = j.at("quota_bytes").get<s64>();
         }
     } catch (const json::exception& e) {
         return Error{ErrorCode::invalid_argument, std::string("A storage field has the wrong type: ") + e.what()};
@@ -283,13 +285,13 @@ Result<assets::Mount> mount_from_json(const json& j, assets::HostId host, assets
 }
 
 /// Reads "bytes=first-last", "bytes=first-" or "bytes=-suffix". Other forms are ignored.
-Result<std::optional<ByteRange>> parse_range(std::string_view header, std::uint64_t size) {
+Result<std::optional<ByteRange>> parse_range(std::string_view header, u64 size) {
     constexpr std::string_view unit = "bytes=";
     if (header.empty() || !header.starts_with(unit)) {
         return std::optional<ByteRange>{};
     }
     const std::string_view spec = header.substr(unit.size());
-    const std::size_t dash = spec.find('-');
+    const usize dash = spec.find('-');
     if (dash == std::string_view::npos || spec.find(',') != std::string_view::npos) {
         return std::optional<ByteRange>{};
     }
@@ -304,7 +306,7 @@ Result<std::optional<ByteRange>> parse_range(std::string_view header, std::uint6
         if (!last || *last == 0) {
             return std::optional<ByteRange>{};
         }
-        const std::uint64_t n = std::min(*last, size);
+        const u64 n = std::min(*last, size);
         if (n == 0) {
             return Error{ErrorCode::conflict, "The range is outside the file."};
         }
@@ -319,7 +321,7 @@ Result<std::optional<ByteRange>> parse_range(std::string_view header, std::uint6
     if (*first >= size) {
         return Error{ErrorCode::conflict, "The range is outside the file."};
     }
-    const std::uint64_t end = last ? std::min(*last, size - 1) : size - 1;
+    const u64 end = last ? std::min(*last, size - 1) : size - 1;
     return std::optional<ByteRange>(ByteRange{*first, end - *first + 1});
 }
 

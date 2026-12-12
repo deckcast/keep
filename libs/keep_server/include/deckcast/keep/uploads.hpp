@@ -10,6 +10,7 @@
 
 #include <deckcast/assets/types.hpp>
 #include <deckcast/base/result.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/keep/pool.hpp>
 
 #include <nlohmann/json.hpp>
@@ -29,7 +30,7 @@
 namespace dc::keep {
 
 /// The state of an upload.
-enum class UploadState : std::uint8_t {
+enum class UploadState : u8 {
     open = 1,     ///< Waits for more parts.
     done = 2,     ///< All parts arrived and the asset has the file.
     failed = 3,   ///< The hash was different, or the file could not be added. The message tells why.
@@ -61,20 +62,20 @@ struct UploadMetadata {
 
 /// One upload.
 struct Upload {
-    std::int64_t id{0};                    ///< The database key.
+    s64 id{0};                             ///< The database key.
     std::string uuid;                      ///< The ID in the URL of the upload.
     assets::StorageId storage{0};          ///< The ingest storage.
-    std::uint64_t length{0};               ///< The size of the whole file.
-    std::uint64_t offset{0};               ///< The bytes that arrived.
+    u64 length{0};                         ///< The size of the whole file.
+    u64 offset{0};                         ///< The bytes that arrived.
     UploadMetadata metadata;               ///< The metadata.
     UploadState state{UploadState::open};  ///< The state.
-    std::int64_t token{0};                 ///< The token that made the upload.
+    s64 token{0};                          ///< The token that made the upload.
     std::optional<assets::AssetId> asset;  ///< The asset of a finished upload.
     std::optional<assets::FileId> file;    ///< The file of a finished upload.
     std::string message;                   ///< Why the upload failed, or empty.
-    std::int64_t created_ms{0};            ///< When the upload was made, in ms since 1970.
-    std::int64_t updated_ms{0};            ///< When the last part arrived.
-    std::int64_t expires_ms{0};            ///< When an open upload expires.
+    s64 created_ms{0};                     ///< When the upload was made, in ms since 1970.
+    s64 updated_ms{0};                     ///< When the last part arrived.
+    s64 expires_ms{0};                     ///< When an open upload expires.
 };
 
 /// Gives an upload as JSON. See docs/api.md.
@@ -82,8 +83,8 @@ struct Upload {
 
 /// The settings of the uploads.
 struct UploadSettings {
-    std::uint64_t max_size{0};               ///< The largest file, in bytes. 0: no limit.
-    std::int64_t expire_ms{24LL * 3600000};  ///< An upload with no new part for this time expires.
+    u64 max_size{0};                ///< The largest file, in bytes. 0: no limit.
+    s64 expire_ms{24LL * 3600000};  ///< An upload with no new part for this time expires.
 };
 
 /// The uploads of one Keep host. Safe to use from many threads.
@@ -94,27 +95,27 @@ public:
 
     /// Makes an upload of a file with the length. Picks the ingest storage and makes the empty part
     /// file. A length of 0 finishes the upload at once.
-    [[nodiscard]] Result<Upload> create(std::int64_t token, std::uint64_t length, const UploadMetadata& metadata);
+    [[nodiscard]] Result<Upload> create(s64 token, u64 length, const UploadMetadata& metadata);
 
     /// Finds an upload by its UUID. A token that did not make it gives ErrorCode::not_found, unless
     /// all is true (admin).
-    [[nodiscard]] Result<Upload> find(std::string_view uuid, std::int64_t token, bool all = false);
+    [[nodiscard]] Result<Upload> find(std::string_view uuid, s64 token, bool all = false);
 
     /// Gives the uploads of a token, or of all tokens, newest first.
-    [[nodiscard]] Result<std::vector<Upload>> list(std::int64_t token, bool all, int limit = 100);
+    [[nodiscard]] Result<std::vector<Upload>> list(s64 token, bool all, int limit = 100);
 
     /// Adds a part at the offset. The offset must be the current offset of the upload, else the
     /// result is ErrorCode::conflict. When the part completes the file, finishes the upload. Gives
     /// the upload after the part.
-    [[nodiscard]] Result<Upload> append(std::string_view uuid, std::int64_t token, bool all, std::uint64_t offset,
+    [[nodiscard]] Result<Upload> append(std::string_view uuid, s64 token, bool all, u64 offset,
                                         std::span<const std::byte> data);
 
     /// Ends an open upload and removes its part file.
-    [[nodiscard]] Result<void> terminate(std::string_view uuid, std::int64_t token, bool all);
+    [[nodiscard]] Result<void> terminate(std::string_view uuid, s64 token, bool all);
 
     /// Ends the open uploads with no new part since the expiry time, and removes their part files.
     /// Gives the number of expired uploads.
-    [[nodiscard]] Result<std::int64_t> expire(std::int64_t now_ms);
+    [[nodiscard]] Result<s64> expire(s64 now_ms);
 
     /// Gives the settings.
     [[nodiscard]] const UploadSettings& settings() const noexcept { return settings_; }

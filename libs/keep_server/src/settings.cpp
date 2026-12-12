@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/base/path.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/keep/settings.hpp>
 
 #include <nlohmann/json.hpp>
@@ -21,11 +22,11 @@ Error bad_key(std::string_view key, std::string_view need) {
 }
 
 /// Reads a whole number in a range.
-Result<std::int64_t> read_int(const json& value, std::string_view key, std::int64_t low, std::int64_t high) {
-    if (!value.is_number_integer() || value.get<std::int64_t>() < low || value.get<std::int64_t>() > high) {
+Result<s64> read_int(const json& value, std::string_view key, s64 low, s64 high) {
+    if (!value.is_number_integer() || value.get<s64>() < low || value.get<s64>() > high) {
         return bad_key(key, "a whole number from " + std::to_string(low) + " to " + std::to_string(high));
     }
-    return value.get<std::int64_t>();
+    return value.get<s64>();
 }
 
 /// Reads a text.
@@ -57,7 +58,7 @@ Result<ServerSettings> parse_settings(std::string_view text) {
             if (!v) {
                 return v.error();
             }
-            s.port = static_cast<std::uint16_t>(v.value());
+            s.port = static_cast<u16>(v.value());
         } else if (key == "tls") {
             if (!value.is_object() || !value.contains("cert") || !value.contains("key") ||
                 !value.at("cert").is_string() || !value.at("key").is_string()) {
@@ -75,13 +76,13 @@ Result<ServerSettings> parse_settings(std::string_view text) {
             if (!v) {
                 return v.error();
             }
-            s.io_threads = static_cast<std::size_t>(v.value());
+            s.io_threads = static_cast<usize>(v.value());
         } else if (key == "workers") {
             auto v = read_int(value, key, 1, 256);
             if (!v) {
                 return v.error();
             }
-            s.workers = static_cast<std::size_t>(v.value());
+            s.workers = static_cast<usize>(v.value());
         } else if (key == "database") {
             auto v = read_text(value, key);
             if (!v) {
@@ -101,17 +102,17 @@ Result<ServerSettings> parse_settings(std::string_view text) {
             }
             s.check_mounts_seconds = static_cast<int>(v.value());
         } else if (key == "max_body_bytes") {
-            auto v = read_int(value, key, 1024, std::int64_t{1} << 40);
+            auto v = read_int(value, key, 1024, s64{1} << 40);
             if (!v) {
                 return v.error();
             }
-            s.max_body_bytes = static_cast<std::uint64_t>(v.value());
+            s.max_body_bytes = static_cast<u64>(v.value());
         } else if (key == "job_threads") {
             auto v = read_int(value, key, 1, 64);
             if (!v) {
                 return v.error();
             }
-            s.job_threads = static_cast<std::size_t>(v.value());
+            s.job_threads = static_cast<usize>(v.value());
         } else if (key == "scan_every_minutes") {
             auto v = read_int(value, key, 0, 525600);
             if (!v) {
@@ -131,17 +132,17 @@ Result<ServerSettings> parse_settings(std::string_view text) {
             }
             s.verify_age_days = static_cast<int>(v.value());
         } else if (key == "upload_max_bytes") {
-            auto v = read_int(value, key, 0, std::int64_t{1} << 50);
+            auto v = read_int(value, key, 0, s64{1} << 50);
             if (!v) {
                 return v.error();
             }
-            s.upload_max_bytes = static_cast<std::uint64_t>(v.value());
+            s.upload_max_bytes = static_cast<u64>(v.value());
         } else if (key == "upload_chunk_bytes") {
-            auto v = read_int(value, key, 1 << 16, std::int64_t{1} << 32);
+            auto v = read_int(value, key, 1 << 16, s64{1} << 32);
             if (!v) {
                 return v.error();
             }
-            s.upload_chunk_bytes = static_cast<std::uint64_t>(v.value());
+            s.upload_chunk_bytes = static_cast<u64>(v.value());
         } else if (key == "upload_expire_hours") {
             auto v = read_int(value, key, 1, 8760);
             if (!v) {

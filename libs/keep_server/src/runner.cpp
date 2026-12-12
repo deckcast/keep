@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/assets/scan.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/keep/runner.hpp>
 
 #include <algorithm>
@@ -42,7 +43,7 @@ bool bool_option(const json& options, const char* name, bool fallback) {
 /// Keeps the settings. A setting of 0 threads gives one thread.
 JobRunner::JobRunner(StorePool& pool, assets::HostId self, RunnerSettings settings)
     : pool_(pool), self_(self), settings_(settings) {
-    settings_.threads = std::max<std::size_t>(settings_.threads, 1);
+    settings_.threads = std::max<usize>(settings_.threads, 1);
 }
 
 /// Stops the threads before the members go.
@@ -65,7 +66,7 @@ Result<void> JobRunner::start() {
     }
     std::lock_guard lock(mutex_);
     stopping_ = false;
-    for (std::size_t i = 0; i < settings_.threads; ++i) {
+    for (usize i = 0; i < settings_.threads; ++i) {
         threads_.emplace_back([this] { loop(); });
     }
     return {};
@@ -100,7 +101,7 @@ void JobRunner::wake() {
 }
 
 /// Sets the flag of the job when it runs in this process.
-void JobRunner::cancel(std::int64_t job) {
+void JobRunner::cancel(s64 job) {
     std::lock_guard lock(mutex_);
     if (auto it = running_.find(job); it != running_.end()) {
         it->second->store(true);
@@ -141,7 +142,7 @@ bool JobRunner::can_run(assets::AssetStore& store, assets::HostId self, const Jo
 }
 
 /// Reads the oldest queued jobs, and claims the first that the host can run.
-Result<std::int64_t> JobRunner::run_one() {
+Result<s64> JobRunner::run_one() {
     auto lease = pool_.acquire();
     if (!lease) {
         return lease.error();
@@ -165,7 +166,7 @@ Result<std::int64_t> JobRunner::run_one() {
         execute(store, job);
         return job.id;
     }
-    return std::int64_t{0};
+    return s64{0};
 }
 
 /// Runs scan_storage() or verify_storage() with a progress callback that writes the progress at most
@@ -180,9 +181,9 @@ void JobRunner::execute(assets::AssetStore& store, const Job& job) {
         }
     }
     db::Connection& connection = store.connection();
-    std::int64_t last_write = 0;
-    auto progress = [&](std::int64_t done, std::int64_t total) {
-        const std::int64_t now = detail::now_ms();
+    s64 last_write = 0;
+    auto progress = [&](s64 done, s64 total) {
+        const s64 now = detail::now_ms();
         if (now - last_write >= settings_.progress_interval_ms && !connection.in_transaction()) {
             last_write = now;
             (void)set_job_progress(connection, job.id, done, total);
@@ -243,7 +244,7 @@ void JobRunner::execute(assets::AssetStore& store, const Job& job) {
 }
 
 /// Adds the jobs whose interval passed, for each online mount of the host.
-Result<int> JobRunner::schedule(std::int64_t now_ms) {
+Result<int> JobRunner::schedule(s64 now_ms) {
     auto lease = pool_.acquire();
     if (!lease) {
         return lease.error();
@@ -254,8 +255,8 @@ Result<int> JobRunner::schedule(std::int64_t now_ms) {
         return mounts.error();
     }
     int added = 0;
-    const std::pair<JobKind, std::int64_t> plans[] = {{JobKind::scan, settings_.scan_every_ms},
-                                                      {JobKind::hash, settings_.hash_every_ms}};
+    const std::pair<JobKind, s64> plans[] = {{JobKind::scan, settings_.scan_every_ms},
+                                             {JobKind::hash, settings_.hash_every_ms}};
     for (const auto& mount : mounts.value()) {
         if (!mount.enabled || mount.state != assets::MountState::online) {
             continue;

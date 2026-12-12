@@ -2,9 +2,13 @@
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/keep/service.hpp>
 
+#include <deckcast/base/types.hpp>
+
 #include <gtest/gtest.h>
 
 #include "keep_test_util.hpp"
+
+using dc::s64;
 
 namespace {
 
@@ -58,7 +62,7 @@ TEST(Service, ListAssets) {
     ASSERT_EQ(first.body["items"].size(), 2U);
     ASSERT_FALSE(first.body["next_after"].is_null());
     Reply rest = keep.service_->list_assets(
-        reader, Params{{"limit", "2"}, {"after", std::to_string(first.body["next_after"].get<std::int64_t>())}});
+        reader, Params{{"limit", "2"}, {"after", std::to_string(first.body["next_after"].get<s64>())}});
     ASSERT_EQ(rest.body["items"].size(), 1U);
     EXPECT_EQ(rest.body["items"][0]["title"], "Red Rain");
 
@@ -75,7 +79,7 @@ TEST(Service, GetAssetAndFile) {
     ASSERT_EQ(f.status, 200);
     ASSERT_EQ(f.body["replicas"].size(), 1U);
     EXPECT_EQ(f.body["replicas"][0]["rel_path"], "s/song.flac");
-    Reply a = keep.service_->get_asset(reader, f.body["asset"].get<std::int64_t>());
+    Reply a = keep.service_->get_asset(reader, f.body["asset"].get<s64>());
     ASSERT_EQ(a.status, 200);
     EXPECT_EQ(a.body["files"].size(), 1U);
     EXPECT_EQ(keep.service_->get_asset(reader, 9999).status, 404);
@@ -90,7 +94,7 @@ TEST(Service, Storages) {
     EXPECT_EQ(keep.service_->add_storage(keep.caller(Role::editor), body.dump()).status, 403);
     Reply added = keep.service_->add_storage(keep.caller(Role::admin), body.dump());
     ASSERT_EQ(added.status, 201) << added.body.dump();
-    const auto id = added.body["id"].get<std::int64_t>();
+    const auto id = added.body["id"].get<s64>();
 
     Reply changed = keep.service_->update_storage(keep.caller(Role::admin), id, R"({"priority": 5})");
     ASSERT_EQ(changed.status, 200) << changed.body.dump();
@@ -166,13 +170,13 @@ TEST(Service, Changes) {
     const Caller reader = keep.caller(Role::reader);
     Reply before = keep.service_->changes(reader, {});
     ASSERT_EQ(before.status, 200) << before.body.dump();
-    const auto last = before.body["last"].get<std::int64_t>();
+    const auto last = before.body["last"].get<s64>();
     keep.add_track("Song", "s/song.flac");
     Reply after = keep.service_->changes(reader, Params{{"after", std::to_string(last)}});
     ASSERT_EQ(after.status, 200);
     ASSERT_FALSE(after.body["items"].empty());
     for (const auto& item : after.body["items"]) {
-        EXPECT_GT(item["id"].get<std::int64_t>(), last);
+        EXPECT_GT(item["id"].get<s64>(), last);
     }
 }
 

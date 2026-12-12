@@ -5,6 +5,7 @@
 /// @file
 /// Small helpers of keep_server for SQL values, times and page sizes. Internal to the library.
 
+#include <deckcast/base/types.hpp>
 #include <deckcast/db/changes.hpp>
 #include <deckcast/db/connection.hpp>
 
@@ -18,18 +19,18 @@
 namespace dc::keep::detail {
 
 /// Gives the time now in milliseconds since 1970.
-inline std::int64_t now_ms() {
+inline s64 now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
         .count();
 }
 
 /// Gives an integer value, or 0 for NULL.
-inline std::int64_t as_int(const db::Value& value) noexcept {
-    if (const auto* i = std::get_if<std::int64_t>(&value)) {
+inline s64 as_int(const db::Value& value) noexcept {
+    if (const auto* i = std::get_if<s64>(&value)) {
         return *i;
     }
-    if (const auto* d = std::get_if<double>(&value)) {
-        return static_cast<std::int64_t>(*d);
+    if (const auto* d = std::get_if<f64>(&value)) {
+        return static_cast<s64>(*d);
     }
     return 0;
 }
@@ -71,8 +72,7 @@ inline std::string limit_clause(db::Backend backend, int n) {
 }
 
 /// Records a change of the module "keep" in the change log of the connection.
-inline Result<void> record_change(db::Connection& connection, std::string_view entity, std::int64_t id,
-                                  db::ChangeType type) {
+inline Result<void> record_change(db::Connection& connection, std::string_view entity, s64 id, db::ChangeType type) {
     auto log = db::ChangeLog::open(connection, "keepd");
     if (!log) {
         return log.error();

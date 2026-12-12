@@ -2,12 +2,14 @@
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/keep/pool.hpp>
 
+#include <deckcast/base/types.hpp>
+
 #include <utility>
 
 namespace dc::keep {
 
 /// Keeps the store and the generation that the caller read.
-StorePool::Lease::Lease(StorePool* pool, std::unique_ptr<assets::AssetStore> store, std::uint64_t generation) noexcept
+StorePool::Lease::Lease(StorePool* pool, std::unique_ptr<assets::AssetStore> store, u64 generation) noexcept
     : pool_(pool), store_(std::move(store)), generation_(generation) {}
 
 /// Takes the store of the other lease, which then gives nothing back.
@@ -24,7 +26,7 @@ StorePool::Lease::~Lease() {
 }
 
 /// Opens the first store, then makes the pool.
-Result<std::unique_ptr<StorePool>> StorePool::create(Factory factory, std::size_t max_stores) {
+Result<std::unique_ptr<StorePool>> StorePool::create(Factory factory, usize max_stores) {
     if (!factory || max_stores == 0) {
         return Error{ErrorCode::invalid_argument, "The store pool needs a factory and at least one store."};
     }
@@ -36,7 +38,7 @@ Result<std::unique_ptr<StorePool>> StorePool::create(Factory factory, std::size_
 }
 
 /// Puts the first store in the idle list.
-StorePool::StorePool(Factory factory, std::size_t max_stores, std::unique_ptr<assets::AssetStore> first)
+StorePool::StorePool(Factory factory, usize max_stores, std::unique_ptr<assets::AssetStore> first)
     : factory_(std::move(factory)), max_(max_stores), open_(1) {
     idle_.push_back(Idle{std::move(first), 0});
 }
@@ -49,7 +51,7 @@ Result<StorePool::Lease> StorePool::acquire(std::chrono::milliseconds timeout) {
         if (!idle_.empty()) {
             Idle idle = std::move(idle_.back());
             idle_.pop_back();
-            const std::uint64_t now = generation_;
+            const u64 now = generation_;
             lock.unlock();
             if (idle.generation != now) {
                 idle.store->reload_mounts();
@@ -58,7 +60,7 @@ Result<StorePool::Lease> StorePool::acquire(std::chrono::milliseconds timeout) {
         }
         if (open_ < max_) {
             ++open_;
-            const std::uint64_t now = generation_;
+            const u64 now = generation_;
             lock.unlock();
             auto store = factory_();
             if (!store) {
@@ -82,7 +84,7 @@ void StorePool::mounts_changed() noexcept {
 }
 
 /// Puts the store in the idle list and wakes one waiting thread.
-void StorePool::give_back(std::unique_ptr<assets::AssetStore> store, std::uint64_t generation) noexcept {
+void StorePool::give_back(std::unique_ptr<assets::AssetStore> store, u64 generation) noexcept {
     const std::lock_guard lock(mutex_);
     idle_.push_back(Idle{std::move(store), generation});
     available_.notify_one();

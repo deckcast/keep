@@ -8,6 +8,7 @@
 
 #include <deckcast/assets/store.hpp>
 #include <deckcast/base/result.hpp>
+#include <deckcast/base/types.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -48,15 +49,15 @@ public:
         friend class StorePool;
 
         /// Takes a store from the pool.
-        Lease(StorePool* pool, std::unique_ptr<assets::AssetStore> store, std::uint64_t generation) noexcept;
+        Lease(StorePool* pool, std::unique_ptr<assets::AssetStore> store, u64 generation) noexcept;
 
         StorePool* pool_;
         std::unique_ptr<assets::AssetStore> store_;
-        std::uint64_t generation_;
+        u64 generation_;
     };
 
     /// Makes a pool and opens the first store, so that a bad configuration fails at once.
-    [[nodiscard]] static Result<std::unique_ptr<StorePool>> create(Factory factory, std::size_t max_stores);
+    [[nodiscard]] static Result<std::unique_ptr<StorePool>> create(Factory factory, usize max_stores);
 
     /// Lends an idle store, opens a new one below the maximum, or waits. A wait that ends at the
     /// timeout gives ErrorCode::conflict.
@@ -67,28 +68,28 @@ public:
     void mounts_changed() noexcept;
 
     /// Gives the maximum number of stores.
-    [[nodiscard]] std::size_t max_stores() const noexcept { return max_; }
+    [[nodiscard]] usize max_stores() const noexcept { return max_; }
 
 private:
     /// Keeps the factory and the first store.
-    StorePool(Factory factory, std::size_t max_stores, std::unique_ptr<assets::AssetStore> first);
+    StorePool(Factory factory, usize max_stores, std::unique_ptr<assets::AssetStore> first);
 
     /// Takes a store back from a lease.
-    void give_back(std::unique_ptr<assets::AssetStore> store, std::uint64_t generation) noexcept;
+    void give_back(std::unique_ptr<assets::AssetStore> store, u64 generation) noexcept;
 
     /// An idle store and the mount generation that it has read.
     struct Idle {
         std::unique_ptr<assets::AssetStore> store;  ///< The store.
-        std::uint64_t generation{0};                ///< The generation when it was last used.
+        u64 generation{0};                          ///< The generation when it was last used.
     };
 
     Factory factory_;
-    std::size_t max_;
+    usize max_;
     std::mutex mutex_;
     std::condition_variable available_;
     std::vector<Idle> idle_;
-    std::size_t open_{0};
-    std::uint64_t generation_{0};
+    usize open_{0};
+    u64 generation_{0};
 };
 
 }  // namespace dc::keep

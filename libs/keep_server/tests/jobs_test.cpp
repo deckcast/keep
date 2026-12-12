@@ -4,6 +4,7 @@
 /// @file
 /// Tests of the job table, the job runner and the job handlers.
 
+#include <deckcast/base/types.hpp>
 #include <deckcast/keep/jobs.hpp>
 #include <deckcast/keep/runner.hpp>
 
@@ -64,7 +65,7 @@ TEST(Jobs, ListAndFailRunning) {
     KeepHost keep;
     auto lease = keep.pool_->acquire();
     auto& conn = lease.value()->connection();
-    std::vector<std::int64_t> ids;
+    std::vector<s64> ids;
     for (int i = 0; i < 5; ++i) {
         ids.push_back(enqueue_job(conn, JobKind::scan, keep.storage_, {}, "schedule").value());
     }
@@ -93,7 +94,7 @@ TEST(JobRunner, RunsScanAndHash) {
     KeepHost keep;
     assets::test::write_file(keep.root_, "new/song.flac", "new song");
     JobRunner runner(*keep.pool_, keep.host_);
-    std::int64_t scan = 0;
+    s64 scan = 0;
     {
         auto lease = keep.pool_->acquire();
         scan = enqueue_job(lease.value()->connection(), JobKind::scan, keep.storage_,
@@ -110,7 +111,7 @@ TEST(JobRunner, RunsScanAndHash) {
         EXPECT_EQ(job->state, JobState::done) << job->message;
         EXPECT_EQ(job->result["registered"], 1);
     }
-    std::int64_t hash = 0;
+    s64 hash = 0;
     {
         auto lease = keep.pool_->acquire();
         hash = enqueue_job(lease.value()->connection(), JobKind::hash, keep.storage_, nlohmann::json{{"all", true}},
@@ -145,7 +146,7 @@ TEST(JobService, Handlers) {
     EXPECT_EQ(keep.service_->add_job(keep.caller(Role::admin), R"({"kind":"scan","storage":99999})").status, 404);
     auto added = keep.service_->add_job(keep.caller(Role::admin), body);
     ASSERT_EQ(added.status, 201) << added.body.dump();
-    const auto id = added.body["id"].get<std::int64_t>();
+    const auto id = added.body["id"].get<s64>();
     EXPECT_EQ(added.body["state"], "queued");
     EXPECT_EQ(keep.service_->get_job(keep.caller(Role::reader), id).status, 200);
     EXPECT_EQ(keep.service_->list_jobs(keep.caller(Role::reader), {}).body["items"].size(), 1U);

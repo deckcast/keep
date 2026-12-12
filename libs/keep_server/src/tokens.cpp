@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/keep/tokens.hpp>
 
+#include <deckcast/base/types.hpp>
+
 #include "sql_util.hpp"
 
 #include <openssl/evp.h>
@@ -39,11 +41,11 @@ TokenInfo read_token(const std::vector<Value>& row) {
 }
 
 /// Gives bytes as lower-case hexadecimal digits.
-std::string to_hex(const unsigned char* data, std::size_t size) {
+std::string to_hex(const unsigned char* data, usize size) {
     constexpr char digits[] = "0123456789abcdef";
     std::string out;
     out.reserve(size * 2);
-    for (std::size_t i = 0; i < size; ++i) {
+    for (usize i = 0; i < size; ++i) {
         out += digits[data[i] >> 4U];
         out += digits[data[i] & 0xFU];
     }
@@ -74,7 +76,7 @@ Result<std::string> create_token(db::Connection& connection, std::string_view na
     auto ran = connection.run(
         "INSERT INTO keep_token (name, token_hash, token_role, host_id, created_ms, last_used_ms, revoked) "
         "VALUES (?, ?, ?, ?, ?, 0, 0)",
-        {std::string(name), sha256_hex(secret), static_cast<std::int64_t>(role), host ? Value{*host} : Value{nullptr},
+        {std::string(name), sha256_hex(secret), static_cast<s64>(role), host ? Value{*host} : Value{nullptr},
          now_ms()});
     if (!ran) {
         return ran.error();
@@ -99,7 +101,7 @@ Result<TokenInfo> check_token(db::Connection& connection, std::string_view secre
     if (token.revoked) {
         return Error{ErrorCode::not_found, "The token was revoked."};
     }
-    const std::int64_t now = now_ms();
+    const s64 now = now_ms();
     if (now - token.last_used_ms > 60000) {
         // A failed update does not stop the request: the last use is only for people.
         (void)connection.run("UPDATE keep_token SET last_used_ms = ? WHERE id = ?", {now, token.id});
@@ -109,7 +111,7 @@ Result<TokenInfo> check_token(db::Connection& connection, std::string_view secre
 }
 
 /// Sets the revoked flag.
-Result<void> revoke_token(db::Connection& connection, std::int64_t id) {
+Result<void> revoke_token(db::Connection& connection, s64 id) {
     auto ran = connection.run("UPDATE keep_token SET revoked = 1 WHERE id = ?", {id});
     if (!ran) {
         return ran.error();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The DeckCast authors
+#include <deckcast/base/types.hpp>
 #include <deckcast/keep/jobs.hpp>
 #include <deckcast/keep/service.hpp>
 #include <deckcast/keep/uploads.hpp>
@@ -13,6 +14,8 @@
 #include <vector>
 
 #include "../tests/keep_test_util.hpp"
+
+using dc::u64;
 
 namespace {
 
@@ -91,13 +94,13 @@ void BM_UploadAppend(benchmark::State& state) {
     }
     keep.pool_->mounts_changed();
     dc::keep::Uploads uploads(*keep.pool_, keep.host_);
-    const auto part = static_cast<std::uint64_t>(state.range(0));
-    const std::uint64_t length = part * 1024 + 1;  // The last byte is never sent, so no upload finishes.
+    const auto part = static_cast<u64>(state.range(0));
+    const u64 length = part * 1024 + 1;  // The last byte is never sent, so no upload finishes.
     const std::vector<std::byte> data(part, std::byte{0x5A});
     dc::keep::UploadMetadata metadata;
     metadata.filename = "bench.bin";
     std::string id;
-    std::uint64_t offset = length;
+    u64 offset = length;
     for (auto _ : state) {
         if (offset + part >= length) {
             state.PauseTiming();

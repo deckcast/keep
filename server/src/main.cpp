@@ -9,6 +9,7 @@
 #include <deckcast/base/about.hpp>
 #include <deckcast/base/folders.hpp>
 #include <deckcast/base/path.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/db/profile.hpp>
 #include <deckcast/keep/pool.hpp>
 #include <deckcast/keep/runner.hpp>
@@ -29,6 +30,10 @@
 #include <vector>
 
 #include "http.hpp"
+
+using dc::f64;
+using dc::s64;
+using dc::usize;
 
 namespace dc::keep {
 /// Gives the About data of keepd. dc_add_about in server/CMakeLists.txt makes it at build time.
@@ -67,7 +72,7 @@ void print_usage() {
 /// Reads the command line. Gives an error for an unknown or incomplete option.
 Result<Options> parse_options(const std::vector<std::string_view>& args) {
     Options o;
-    for (std::size_t i = 0; i < args.size(); ++i) {
+    for (usize i = 0; i < args.size(); ++i) {
         const std::string_view arg = args[i];
         const bool has_value = i + 1 < args.size();
         if (arg == "--help" || arg == "-h") {
@@ -125,7 +130,7 @@ Result<db::Config> database_config(const keep::ServerSettings& settings) {
 }
 
 /// Gives the time in ms since 1970.
-std::int64_t now_ms() {
+s64 now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
         .count();
 }
@@ -194,13 +199,13 @@ int run(const Options& options) {
     keep::Service service(*pool.value(), self, host_uuid);
     keep::RunnerSettings runner_settings;
     runner_settings.threads = s.job_threads;
-    runner_settings.scan_every_ms = std::int64_t{s.scan_every_minutes} * 60000;
-    runner_settings.hash_every_ms = std::int64_t{s.hash_every_hours} * 3600000;
-    runner_settings.verify_age_ms = std::int64_t{s.verify_age_days} * 86400000;
+    runner_settings.scan_every_ms = s64{s.scan_every_minutes} * 60000;
+    runner_settings.hash_every_ms = s64{s.hash_every_hours} * 3600000;
+    runner_settings.verify_age_ms = s64{s.verify_age_days} * 86400000;
     keep::JobRunner runner(*pool.value(), self, runner_settings);
     keep::UploadSettings upload_settings;
     upload_settings.max_size = s.upload_max_bytes;
-    upload_settings.expire_ms = std::int64_t{s.upload_expire_hours} * 3600000;
+    upload_settings.expire_ms = s64{s.upload_expire_hours} * 3600000;
     keep::Uploads uploads(*pool.value(), self, upload_settings);
     service.attach(&runner, &uploads);
     if (auto started = runner.start(); !started) {
@@ -214,14 +219,14 @@ int run(const Options& options) {
     app.addListener(s.listen, s.port, tls, path_to_utf8(s.tls_cert), path_to_utf8(s.tls_key));
     app.setThreadNum(s.io_threads);
     // The largest body is a part of an upload. register_routes() limits the JSON bodies.
-    app.setClientMaxBodySize(static_cast<std::size_t>((std::max)(s.max_body_bytes, s.upload_chunk_bytes)));
+    app.setClientMaxBodySize(static_cast<usize>((std::max)(s.max_body_bytes, s.upload_chunk_bytes)));
     // Bodies over 1 MiB go to a temporary file, not to memory.
-    app.setClientMaxMemoryBodySize(std::size_t{1} << 20);
+    app.setClientMaxMemoryBodySize(usize{1} << 20);
     app.setServerHeaderField("keepd");
     // The first mount check runs when the event loop starts; then each check_mounts_seconds.
     app.getLoop()->queueInLoop(
         [&service, &workers] { workers.runTaskInQueue([&service] { (void)service.check_mounts(); }); });
-    app.getLoop()->runEvery(static_cast<double>(s.check_mounts_seconds), [&service, &workers] {
+    app.getLoop()->runEvery(static_cast<f64>(s.check_mounts_seconds), [&service, &workers] {
         workers.runTaskInQueue([&service] { (void)service.check_mounts(); });
     });
     // The schedule of scans and hash jobs, and the expiry of old uploads, each minute.

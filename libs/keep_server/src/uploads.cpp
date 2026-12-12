@@ -6,6 +6,7 @@
 #include <deckcast/assets/scan.hpp>
 #include <deckcast/assets/store.hpp>
 #include <deckcast/base/path.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/keep/api.hpp>
 #include <deckcast/keep/uploads.hpp>
 
@@ -64,11 +65,11 @@ std::optional<std::string> base64_decode(std::string_view text) {
     }
     std::string out;
     out.reserve(text.size() / 4 * 3);
-    for (std::size_t i = 0; i < text.size(); i += 4) {
+    for (usize i = 0; i < text.size(); i += 4) {
         int v[4] = {0, 0, 0, 0};
         int pad = 0;
         for (int k = 0; k < 4; ++k) {
-            const char c = text[i + static_cast<std::size_t>(k)];
+            const char c = text[i + static_cast<usize>(k)];
             if (c == '=' && i + 4 == text.size() && k >= 2) {
                 ++pad;
                 continue;
@@ -106,8 +107,8 @@ std::string_view trim(std::string_view text) {
 }
 
 /// Reads a positive decimal ID.
-std::optional<std::int64_t> to_id(std::string_view text) {
-    std::int64_t value = 0;
+std::optional<s64> to_id(std::string_view text) {
+    s64 value = 0;
     for (char c : text) {
         if (c < '0' || c > '9' || value > (INT64_MAX - 9) / 10) {
             return std::nullopt;
@@ -144,7 +145,7 @@ Result<void> check_filename(std::string_view name) {
 }
 
 /// Converts a file time to seconds since 1970.
-std::int64_t to_unix_seconds(std::filesystem::file_time_type time) {
+s64 to_unix_seconds(std::filesystem::file_time_type time) {
 #if defined(_MSC_VER)
     const auto system = std::chrono::clock_cast<std::chrono::system_clock>(time);
 #else
@@ -154,7 +155,7 @@ std::int64_t to_unix_seconds(std::filesystem::file_time_type time) {
 }
 
 /// Gives the UTC year and month of a time in ms, as "yyyy/mm".
-std::string year_month(std::int64_t ms) {
+std::string year_month(s64 ms) {
     const std::time_t seconds = static_cast<std::time_t>(ms / 1000);
     std::tm utc{};
 #if defined(_WIN32)
@@ -180,7 +181,7 @@ UploadMetadata metadata_from_json(const json& j) {
     }
     m.title = j.value("title", "");
     if (j.contains("asset") && j["asset"].is_number_integer()) {
-        m.asset = j["asset"].get<std::int64_t>();
+        m.asset = j["asset"].get<s64>();
     }
     if (auto role = parse_file_role(j.value("role", "original")); role) {
         m.role = role.value();
@@ -189,19 +190,19 @@ UploadMetadata metadata_from_json(const json& j) {
     m.media_type = j.value("media_type", "");
     m.hash = j.value("hash", "");
     if (j.contains("storage") && j["storage"].is_number_integer()) {
-        m.storage = j["storage"].get<std::int64_t>();
+        m.storage = j["storage"].get<s64>();
     }
     return m;
 }
 
 /// Reads an upload row.
-Upload read_upload(const std::vector<Value>& row, std::int64_t expire_ms) {
+Upload read_upload(const std::vector<Value>& row, s64 expire_ms) {
     Upload u;
     u.id = as_int(row[0]);
     u.uuid = as_text(row[1]);
     u.storage = as_int(row[2]);
-    u.length = static_cast<std::uint64_t>(as_int(row[3]));
-    u.offset = static_cast<std::uint64_t>(as_int(row[4]));
+    u.length = static_cast<u64>(as_int(row[3]));
+    u.offset = static_cast<u64>(as_int(row[4]));
     u.metadata = metadata_from_json(detail::as_json(row[5]));
     u.state = static_cast<UploadState>(as_int(row[6]));
     u.token = as_int(row[7]);
@@ -224,10 +225,9 @@ std::filesystem::path part_path(const std::filesystem::path& root, std::string_v
 }
 
 /// Sets the state and the message of an upload row.
-Result<void> set_state(db::Connection& connection, std::int64_t id, UploadState state, std::string_view message) {
-    auto ran =
-        connection.run("UPDATE keep_upload SET upload_state = ?, message = ?, updated_ms = ? WHERE id = ?",
-                       {static_cast<std::int64_t>(state), std::string(message.substr(0, 2000)), detail::now_ms(), id});
+Result<void> set_state(db::Connection& connection, s64 id, UploadState state, std::string_view message) {
+    auto ran = connection.run("UPDATE keep_upload SET upload_state = ?, message = ?, updated_ms = ? WHERE id = ?",
+                              {static_cast<s64>(state), std::string(message.substr(0, 2000)), detail::now_ms(), id});
     if (!ran) {
         return ran.error();
     }
@@ -238,7 +238,7 @@ Result<void> set_state(db::Connection& connection, std::int64_t id, UploadState 
 
 /// Looks the name up in the table of state names.
 const char* to_string(UploadState state) noexcept {
-    const auto i = static_cast<std::size_t>(state);
+    const auto i = static_cast<usize>(state);
     return i < state_names.size() ? state_names[i] : "";
 }
 
@@ -390,14 +390,14 @@ std::shared_ptr<std::mutex> Uploads::lock_of(const std::string& uuid) {
 }
 
 /// Picks the storage, makes the empty part file and inserts the row.
-Result<Upload> Uploads::create(std::int64_t token, std::uint64_t length, const UploadMetadata& metadata) {
+Result<Upload> Uploads::create(s64 token, u64 length, const UploadMetadata& metadata) {
     if (auto checked = check_filename(metadata.filename); !checked) {
         return checked.error();
     }
     if (settings_.max_size > 0 && length > settings_.max_size) {
         return Error{ErrorCode::invalid_argument, "The file is larger than the largest upload of this server."};
     }
-    if (length > static_cast<std::uint64_t>(INT64_MAX)) {
+    if (length > static_cast<u64>(INT64_MAX)) {
         return Error{ErrorCode::invalid_argument, "The length is too large."};
     }
     auto lease = pool_.acquire();
@@ -466,8 +466,8 @@ Result<Upload> Uploads::create(std::int64_t token, std::uint64_t length, const U
     auto ran = store.connection().run(
         "INSERT INTO keep_upload (uuid, storage_id, upload_length, upload_offset, metadata, upload_state, token_id, "
         "asset_id, file_id, message, created_ms, updated_ms) VALUES (?, ?, ?, 0, ?, ?, ?, NULL, NULL, '', ?, ?)",
-        {u.uuid, u.storage, static_cast<std::int64_t>(length), to_json(metadata).dump(),
-         static_cast<std::int64_t>(UploadState::open), token, u.created_ms, u.updated_ms});
+        {u.uuid, u.storage, static_cast<s64>(length), to_json(metadata).dump(), static_cast<s64>(UploadState::open),
+         token, u.created_ms, u.updated_ms});
     if (!ran) {
         std::filesystem::remove(part, ec);
         return ran.error();
@@ -480,7 +480,7 @@ Result<Upload> Uploads::create(std::int64_t token, std::uint64_t length, const U
 }
 
 /// Selects the row by UUID and checks the owner.
-Result<Upload> Uploads::find(std::string_view uuid, std::int64_t token, bool all) {
+Result<Upload> Uploads::find(std::string_view uuid, s64 token, bool all) {
     auto lease = pool_.acquire();
     if (!lease) {
         return lease.error();
@@ -501,7 +501,7 @@ Result<Upload> Uploads::find(std::string_view uuid, std::int64_t token, bool all
 }
 
 /// Selects the newest rows of the token, or of all tokens.
-Result<std::vector<Upload>> Uploads::list(std::int64_t token, bool all, int limit) {
+Result<std::vector<Upload>> Uploads::list(s64 token, bool all, int limit) {
     if (limit < 1 || limit > 500) {
         return Error{ErrorCode::invalid_argument, "The limit must be 1 to 500."};
     }
@@ -526,7 +526,7 @@ Result<std::vector<Upload>> Uploads::list(std::int64_t token, bool all, int limi
 }
 
 /// Checks the offset, writes the part at the end of the part file and updates the row.
-Result<Upload> Uploads::append(std::string_view uuid, std::int64_t token, bool all, std::uint64_t offset,
+Result<Upload> Uploads::append(std::string_view uuid, s64 token, bool all, u64 offset,
                                std::span<const std::byte> data) {
     auto lock = lock_of(std::string(uuid));
     std::lock_guard guard(*lock);
@@ -584,7 +584,7 @@ Result<Upload> Uploads::append(std::string_view uuid, std::int64_t token, bool a
     u.updated_ms = detail::now_ms();
     u.expires_ms = u.updated_ms + settings_.expire_ms;
     auto ran = store.connection().run("UPDATE keep_upload SET upload_offset = ?, updated_ms = ? WHERE id = ?",
-                                      {static_cast<std::int64_t>(u.offset), u.updated_ms, u.id});
+                                      {static_cast<s64>(u.offset), u.updated_ms, u.id});
     if (!ran) {
         return ran.error();
     }
@@ -652,7 +652,7 @@ Result<Upload> Uploads::finish(assets::AssetStore& store, Upload u, const std::f
         return fail("Cannot move the uploaded file: " + ec.message());
     }
     const auto mtime = std::filesystem::last_write_time(target, ec);
-    const std::int64_t mtime_s = ec ? 0 : to_unix_seconds(mtime);
+    const s64 mtime_s = ec ? 0 : to_unix_seconds(mtime);
 
     auto added = [&]() -> Result<std::pair<assets::AssetId, assets::FileId>> {
         auto tx = db::Transaction::begin(store.connection());
@@ -680,9 +680,9 @@ Result<Upload> Uploads::finish(assets::AssetStore& store, Upload u, const std::f
                                                       std::string(assets::to_string(u.metadata.role)) +
                                                       " file. Upload it as a new asset, or with a different role."};
             }
-            if (f.content_hash.empty() || f.size != static_cast<std::int64_t>(u.length)) {
+            if (f.content_hash.empty() || f.size != static_cast<s64>(u.length)) {
                 f.content_hash = hash.value();
-                f.size = static_cast<std::int64_t>(u.length);
+                f.size = static_cast<s64>(u.length);
                 if (auto updated = store.update_file(f); !updated) {
                     return updated.error();
                 }
@@ -694,7 +694,7 @@ Result<Upload> Uploads::finish(assets::AssetStore& store, Upload u, const std::f
             f.role = u.metadata.role;
             f.name = u.metadata.name;
             f.media_type = media;
-            f.size = static_cast<std::int64_t>(u.length);
+            f.size = static_cast<s64>(u.length);
             f.content_hash = hash.value();
             auto id = store.add_file(f);
             if (!id) {
@@ -706,7 +706,7 @@ Result<Upload> Uploads::finish(assets::AssetStore& store, Upload u, const std::f
         r.file = file_id;
         r.storage = u.storage;
         r.rel_path = rel.value();
-        r.size = static_cast<std::int64_t>(u.length);
+        r.size = static_cast<s64>(u.length);
         r.mtime = mtime_s;
         r.state = assets::ReplicaState::present;
         r.verified_ms = detail::now_ms();
@@ -715,7 +715,7 @@ Result<Upload> Uploads::finish(assets::AssetStore& store, Upload u, const std::f
         }
         auto ran = store.connection().run(
             "UPDATE keep_upload SET upload_state = ?, asset_id = ?, file_id = ?, updated_ms = ? WHERE id = ?",
-            {static_cast<std::int64_t>(UploadState::done), asset.id, file_id, detail::now_ms(), u.id});
+            {static_cast<s64>(UploadState::done), asset.id, file_id, detail::now_ms(), u.id});
         if (!ran) {
             return ran.error();
         }
@@ -737,7 +737,7 @@ Result<Upload> Uploads::finish(assets::AssetStore& store, Upload u, const std::f
 }
 
 /// Sets the state to expired and removes the part file.
-Result<void> Uploads::terminate(std::string_view uuid, std::int64_t token, bool all) {
+Result<void> Uploads::terminate(std::string_view uuid, s64 token, bool all) {
     auto lock = lock_of(std::string(uuid));
     std::lock_guard guard(*lock);
     auto found = find(uuid, token, all);
@@ -759,7 +759,7 @@ Result<void> Uploads::terminate(std::string_view uuid, std::int64_t token, bool 
 }
 
 /// Selects the open rows that are too old, and ends each one.
-Result<std::int64_t> Uploads::expire(std::int64_t now_ms) {
+Result<s64> Uploads::expire(s64 now_ms) {
     std::vector<Upload> old;
     {
         auto lease = pool_.acquire();
@@ -768,7 +768,7 @@ Result<std::int64_t> Uploads::expire(std::int64_t now_ms) {
         }
         auto rows = lease.value()->connection().query(
             "SELECT " + std::string(upload_columns) + " FROM keep_upload WHERE upload_state = ? AND updated_ms < ?",
-            {static_cast<std::int64_t>(UploadState::open), now_ms - settings_.expire_ms});
+            {static_cast<s64>(UploadState::open), now_ms - settings_.expire_ms});
         if (!rows) {
             return rows.error();
         }
@@ -776,7 +776,7 @@ Result<std::int64_t> Uploads::expire(std::int64_t now_ms) {
             old.push_back(read_upload(row, settings_.expire_ms));
         }
     }
-    std::int64_t count = 0;
+    s64 count = 0;
     for (const auto& u : old) {
         auto lock = lock_of(u.uuid);
         std::lock_guard guard(*lock);
@@ -790,8 +790,8 @@ Result<std::int64_t> Uploads::expire(std::int64_t now_ms) {
         }
         auto ran = lease.value()->connection().run(
             "UPDATE keep_upload SET upload_state = ?, message = ? WHERE id = ? AND upload_state = ? AND updated_ms < ?",
-            {static_cast<std::int64_t>(UploadState::expired), std::string("No part arrived for the expiry time."), u.id,
-             static_cast<std::int64_t>(UploadState::open), now_ms - settings_.expire_ms});
+            {static_cast<s64>(UploadState::expired), std::string("No part arrived for the expiry time."), u.id,
+             static_cast<s64>(UploadState::open), now_ms - settings_.expire_ms});
         if (!ran) {
             return ran.error();
         }

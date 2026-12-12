@@ -8,6 +8,7 @@
 /// See docs/api.md.
 
 #include <deckcast/assets/types.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/keep/api.hpp>
 #include <deckcast/keep/pool.hpp>
 
@@ -40,7 +41,7 @@ using Params = std::map<std::string, std::string, std::less<>>;
 
 /// Who sent a request: the token that it showed.
 struct Caller {
-    std::int64_t token{0};               ///< The token ID.
+    s64 token{0};                        ///< The token ID.
     std::string name;                    ///< The name of the token.
     Role role{Role::reader};             ///< What the token permits.
     std::optional<assets::HostId> host;  ///< The host of a host token.
@@ -49,14 +50,14 @@ struct Caller {
 /// The plan of a download: the file to send and the part of it.
 struct Download {
     std::string path;          ///< The absolute path on the Keep host, in UTF-8.
-    std::uint64_t size{0};     ///< The size of the whole file.
-    std::uint64_t offset{0};   ///< The first byte to send.
-    std::uint64_t length{0};   ///< The number of bytes to send.
+    u64 size{0};               ///< The size of the whole file.
+    u64 offset{0};             ///< The first byte to send.
+    u64 length{0};             ///< The number of bytes to send.
     bool partial{false};       ///< True for a range: status 206.
     std::string etag;          ///< The entity tag: the hash, or the size and time.
     std::string content_hash;  ///< The hash of the file ("blake3:..."), or empty.
     std::string media_type;    ///< The MIME type, or application/octet-stream.
-    std::int64_t mtime{0};     ///< The modification time, in seconds since 1970.
+    s64 mtime{0};              ///< The modification time, in seconds since 1970.
 };
 
 /// The handlers of keepd.
@@ -131,13 +132,13 @@ public:
     [[nodiscard]] Reply list_jobs(const Caller& caller, const Params& params);
 
     /// GET /jobs/{id}: one job.
-    [[nodiscard]] Reply get_job(const Caller& caller, std::int64_t id);
+    [[nodiscard]] Reply get_job(const Caller& caller, s64 id);
 
     /// POST /jobs: {"kind": "scan" or "hash", "storage": id, "options": {...}} adds a job (admin).
     [[nodiscard]] Reply add_job(const Caller& caller, std::string_view body);
 
     /// POST /jobs/{id}/cancel: stops a queued or running job (admin).
-    [[nodiscard]] Reply cancel_job(const Caller& caller, std::int64_t id);
+    [[nodiscard]] Reply cancel_job(const Caller& caller, s64 id);
 
     /// POST /uploads: makes an upload from the headers Upload-Length and Upload-Metadata (editor).
     /// The reply has status 201 and the upload as JSON.
@@ -166,6 +167,6 @@ private:
 };
 
 /// The largest number of files in one POST /resolve.
-inline constexpr std::size_t max_resolve_files = 1000;
+inline constexpr usize max_resolve_files = 1000;
 
 }  // namespace dc::keep

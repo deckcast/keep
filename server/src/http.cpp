@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The DeckCast authors
+#include <deckcast/base/types.hpp>
+
 #include "http.hpp"
 
 #include <drogon/drogon.h>
@@ -35,8 +37,8 @@ HttpResponsePtr to_response(const Reply& reply) {
 }
 
 /// Reads an ID from a path part. Gives no value for a text that is not a positive integer.
-std::optional<std::int64_t> to_id(const std::string& text) {
-    std::int64_t value = 0;
+std::optional<s64> to_id(const std::string& text) {
+    s64 value = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
     if (text.empty() || ec != std::errc{} || end != text.data() + text.size() || value <= 0) {
         return std::nullopt;
@@ -67,7 +69,7 @@ std::string body_of(const HttpRequestPtr& request) {
 class Dispatcher {
 public:
     /// Keeps the service and the queue.
-    Dispatcher(Service& service, trantor::ConcurrentTaskQueue& workers, std::uint64_t max_json_bytes)
+    Dispatcher(Service& service, trantor::ConcurrentTaskQueue& workers, u64 max_json_bytes)
         : service_(service), workers_(workers), max_json_bytes_(max_json_bytes) {}
 
     /// Runs a JSON handler on the worker queue after the token check, and sends its reply.
@@ -178,14 +180,14 @@ public:
 
     Service& service_;                       ///< The handlers.
     trantor::ConcurrentTaskQueue& workers_;  ///< The worker queue.
-    std::uint64_t max_json_bytes_;           ///< The largest JSON body.
+    u64 max_json_bytes_;                     ///< The largest JSON body.
 };
 
 /// Adds the tus headers of an upload to a response: the offset, the length and the expiry time.
 void add_upload_headers(const HttpResponsePtr& response, const nlohmann::json& upload) {
-    response->addHeader("Upload-Offset", std::to_string(upload.value("offset", std::uint64_t{0})));
-    response->addHeader("Upload-Length", std::to_string(upload.value("length", std::uint64_t{0})));
-    const auto expires = upload.value("expires_ms", std::int64_t{0});
+    response->addHeader("Upload-Offset", std::to_string(upload.value("offset", u64{0})));
+    response->addHeader("Upload-Length", std::to_string(upload.value("length", u64{0})));
+    const auto expires = upload.value("expires_ms", s64{0});
     if (expires > 0) {
         response->addHeader("Upload-Expires", drogon::utils::getHttpFullDate(trantor::Date(expires * 1000)));
     }
@@ -217,8 +219,8 @@ JsonHandler with_id(const std::string& text, F f) {
 }  // namespace
 
 /// Registers each route with the method and connects it to the handler of the service.
-void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers, std::uint64_t max_json_bytes,
-                     std::uint64_t max_upload_bytes) {
+void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers, u64 max_json_bytes,
+                     u64 max_upload_bytes) {
     using drogon::Delete;
     using drogon::Get;
     using drogon::Head;
@@ -242,14 +244,14 @@ void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers, st
                         {Get});
     app.registerHandler(api + "/assets/{id}",
                         [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
-                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, std::int64_t asset) {
+                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, s64 asset) {
                                         return d->service_.get_asset(c, asset);
                                     }));
                         },
                         {Get});
     app.registerHandler(api + "/files/{id}",
                         [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
-                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, std::int64_t file) {
+                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, s64 file) {
                                         return d->service_.get_file(c, file);
                                     }));
                         },
@@ -271,25 +273,23 @@ void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers, st
             }
         },
         {Get, Post});
-    app.registerHandler(
-        api + "/storages/{id}",
-        [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
-            if (request->method() == drogon::Put) {
-                d->json(request, std::move(callback),
-                        with_id(id, [d, body = body_of(request)](const Caller& c, std::int64_t storage) {
-                            return d->service_.update_storage(c, storage, body);
-                        }));
-            } else {
-                d->json(request, std::move(callback), with_id(id, [d](const Caller& c, std::int64_t storage) {
-                            return d->service_.get_storage(c, storage);
-                        }));
-            }
-        },
-        {Get, Put});
+    app.registerHandler(api + "/storages/{id}",
+                        [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
+                            if (request->method() == drogon::Put) {
+                                d->json(request, std::move(callback),
+                                        with_id(id, [d, body = body_of(request)](const Caller& c, s64 storage) {
+                                            return d->service_.update_storage(c, storage, body);
+                                        }));
+                            } else {
+                                d->json(request, std::move(callback), with_id(id, [d](const Caller& c, s64 storage) {
+                                            return d->service_.get_storage(c, storage);
+                                        }));
+                            }
+                        },
+                        {Get, Put});
     app.registerHandler(api + "/storages/{id}/prepare",
                         [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
-                            d->json(request, std::move(callback),
-                                    with_id(id, [d](const Caller& c, std::int64_t storage) {
+                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, s64 storage) {
                                         return d->service_.prepare_storage(c, storage);
                                     }));
                         },
@@ -303,7 +303,7 @@ void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers, st
                         {Get});
     app.registerHandler(api + "/hosts/{id}/mounts",
                         [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
-                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, std::int64_t host) {
+                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, s64 host) {
                                         return d->service_.host_mounts(c, host);
                                     }));
                         },
@@ -316,11 +316,10 @@ void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers, st
                 callback(to_response(bad_id()));
                 return;
             }
-            d->json(
-                request, std::move(callback),
-                with_id(id, [d, storage = *storage_id, body = body_of(request)](const Caller& c, std::int64_t host) {
-                    return d->service_.set_mount(c, host, storage, body);
-                }));
+            d->json(request, std::move(callback),
+                    with_id(id, [d, storage = *storage_id, body = body_of(request)](const Caller& c, s64 host) {
+                        return d->service_.set_mount(c, host, storage, body);
+                    }));
         },
         {Put});
 
@@ -357,14 +356,13 @@ void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers, st
         {Get, Post});
     app.registerHandler(api + "/jobs/{id}",
                         [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
-                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, std::int64_t job) {
-                                        return d->service_.get_job(c, job);
-                                    }));
+                            d->json(request, std::move(callback),
+                                    with_id(id, [d](const Caller& c, s64 job) { return d->service_.get_job(c, job); }));
                         },
                         {Get});
     app.registerHandler(api + "/jobs/{id}/cancel",
                         [d](const HttpRequestPtr& request, Callback&& callback, const std::string& id) {
-                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, std::int64_t job) {
+                            d->json(request, std::move(callback), with_id(id, [d](const Caller& c, s64 job) {
                                         return d->service_.cancel_job(c, job);
                                     }));
                         },

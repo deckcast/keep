@@ -8,6 +8,7 @@
 
 #include <deckcast/assets/types.hpp>
 #include <deckcast/base/result.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/db/connection.hpp>
 #include <deckcast/keep/api.hpp>
 
@@ -27,12 +28,12 @@ inline constexpr std::string_view token_prefix = "keep_";
 
 /// One token, without its secret.
 struct TokenInfo {
-    std::int64_t id{0};                  ///< The ID.
+    s64 id{0};                           ///< The ID.
     std::string name;                    ///< A name for people, for example "Engine 1".
     Role role{Role::reader};             ///< What the token permits.
     std::optional<assets::HostId> host;  ///< The host of a host token.
-    std::int64_t created_ms{0};          ///< When the token was made, in ms since 1970.
-    std::int64_t last_used_ms{0};        ///< When the token was last used, to the minute.
+    s64 created_ms{0};                   ///< When the token was made, in ms since 1970.
+    s64 last_used_ms{0};                 ///< When the token was last used, to the minute.
     bool revoked{false};                 ///< True when an admin revoked the token.
 };
 
@@ -52,7 +53,7 @@ struct TokenInfo {
 [[nodiscard]] Result<TokenInfo> check_token(db::Connection& connection, std::string_view secret);
 
 /// Revokes a token. The row stays, for the record.
-[[nodiscard]] Result<void> revoke_token(db::Connection& connection, std::int64_t id);
+[[nodiscard]] Result<void> revoke_token(db::Connection& connection, s64 id);
 
 /// Gives all tokens, ordered by ID.
 [[nodiscard]] Result<std::vector<TokenInfo>> tokens(db::Connection& connection);

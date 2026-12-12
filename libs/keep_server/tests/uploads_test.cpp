@@ -5,6 +5,7 @@
 /// Tests of the resumable uploads and their handlers.
 
 #include <deckcast/assets/hash.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/keep/uploads.hpp>
 
 #include <gtest/gtest.h>
@@ -82,7 +83,7 @@ TEST(Uploads, TwoPartsMakeAnAsset) {
     EXPECT_EQ(asset->title, "Song");
     auto file = store.find_file(*last.value().file).value();
     ASSERT_TRUE(file.has_value());
-    EXPECT_EQ(file->size, static_cast<std::int64_t>(content.size()));
+    EXPECT_EQ(file->size, static_cast<s64>(content.size()));
     auto replicas = store.replicas(file->id).value();
     ASSERT_EQ(replicas.size(), 1U);
     EXPECT_EQ(replicas[0].state, assets::ReplicaState::present);

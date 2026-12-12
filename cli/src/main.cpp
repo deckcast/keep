@@ -5,6 +5,7 @@
 /// keepctl: the command-line client of DeckCast Keep. See docs/keepctl.md.
 
 #include <deckcast/base/about.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/keep/api.hpp>
 
 #include <drogon/HttpClient.h>
@@ -20,6 +21,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+using dc::u32;
+using dc::u64;
+using dc::usize;
 
 namespace dc::keep {
 /// Gives the About data of keepctl. dc_add_about in cli/CMakeLists.txt makes it at build time.
@@ -69,7 +74,7 @@ constexpr const char* usage =
 std::string environment(const char* name) {
 #if defined(_MSC_VER)
     char* buffer = nullptr;
-    std::size_t size = 0;
+    usize size = 0;
     if (_dupenv_s(&buffer, &size, name) != 0 || buffer == nullptr) {
         return {};
     }
@@ -105,21 +110,21 @@ std::string base64(std::string_view text) {
     static constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string out;
     out.reserve(((text.size() + 2) / 3) * 4);
-    std::size_t i = 0;
+    usize i = 0;
     for (; i + 3 <= text.size(); i += 3) {
-        const auto n = (static_cast<std::uint32_t>(static_cast<unsigned char>(text[i])) << 16) |
-                       (static_cast<std::uint32_t>(static_cast<unsigned char>(text[i + 1])) << 8) |
-                       static_cast<std::uint32_t>(static_cast<unsigned char>(text[i + 2]));
+        const auto n = (static_cast<u32>(static_cast<unsigned char>(text[i])) << 16) |
+                       (static_cast<u32>(static_cast<unsigned char>(text[i + 1])) << 8) |
+                       static_cast<u32>(static_cast<unsigned char>(text[i + 2]));
         out.push_back(table[(n >> 18) & 63]);
         out.push_back(table[(n >> 12) & 63]);
         out.push_back(table[(n >> 6) & 63]);
         out.push_back(table[n & 63]);
     }
-    const std::size_t rest = text.size() - i;
+    const usize rest = text.size() - i;
     if (rest > 0) {
-        std::uint32_t n = static_cast<std::uint32_t>(static_cast<unsigned char>(text[i])) << 16;
+        u32 n = static_cast<u32>(static_cast<unsigned char>(text[i])) << 16;
         if (rest == 2) {
-            n |= static_cast<std::uint32_t>(static_cast<unsigned char>(text[i + 1])) << 8;
+            n |= static_cast<u32>(static_cast<unsigned char>(text[i + 1])) << 8;
         }
         out.push_back(table[(n >> 18) & 63]);
         out.push_back(table[(n >> 12) & 63]);
@@ -190,7 +195,7 @@ int print(const drogon::HttpResponsePtr& response) {
 struct UploadOptions {
     std::string file;                                           ///< The local file.
     std::string resume;                                         ///< The upload to continue, or empty for a new upload.
-    std::uint64_t chunk = 8U << 20;                             ///< The bytes in one PATCH request.
+    u64 chunk = 8U << 20;                                       ///< The bytes in one PATCH request.
     std::vector<std::pair<std::string, std::string>> metadata;  ///< The tus metadata pairs.
 };
 
@@ -211,13 +216,13 @@ std::optional<UploadOptions> parse_upload(const std::vector<std::string>& args) 
     UploadOptions o;
     o.file = args[0];
     o.metadata.emplace_back("filename", std::filesystem::path(o.file).filename().string());
-    for (std::size_t i = 1; i + 1 < args.size(); i += 2) {
+    for (usize i = 1; i + 1 < args.size(); i += 2) {
         const std::string& key = args[i];
         const std::string& value = args[i + 1];
         if (key == "--resume") {
             o.resume = value;
         } else if (key == "--chunk") {
-            o.chunk = (std::max)(static_cast<std::uint64_t>(std::stoull(value)), std::uint64_t{1});
+            o.chunk = (std::max)(static_cast<u64>(std::stoull(value)), u64{1});
         } else if (key == "--title" || key == "--kind" || key == "--asset" || key == "--role" || key == "--name" ||
                    key == "--storage" || key == "--hash") {
             o.metadata.emplace_back(key.substr(2), value);
@@ -240,7 +245,7 @@ int upload(Client& client, const UploadOptions& o) {
         return 1;
     }
     std::string id = o.resume;
-    std::uint64_t offset = 0;
+    u64 offset = 0;
     if (id.empty()) {
         auto request = tus_request(drogon::Post, "/uploads");
         request->addHeader("Upload-Length", std::to_string(size));
@@ -267,7 +272,7 @@ int upload(Client& client, const UploadOptions& o) {
     std::ifstream in(o.file, std::ios::binary);
     std::string part;
     while (offset < size) {
-        part.resize(static_cast<std::size_t>((std::min)(o.chunk, static_cast<std::uint64_t>(size - offset))));
+        part.resize(static_cast<usize>((std::min)(o.chunk, static_cast<u64>(size - offset))));
         in.seekg(static_cast<std::streamoff>(offset));
         in.read(part.data(), static_cast<std::streamsize>(part.size()));
         if (!in) {
@@ -295,13 +300,13 @@ int upload(Client& client, const UploadOptions& o) {
 int run(Client& client, const std::string& command, const std::vector<std::string>& args) {
     using drogon::Get;
     using drogon::Post;
-    const auto arg = [&args](std::size_t i) { return i < args.size() ? args[i] : std::string(); };
+    const auto arg = [&args](usize i) { return i < args.size() ? args[i] : std::string(); };
     if (command == "status") {
         return print(client.send(Get, "/status"));
     }
     if (command == "assets") {
         std::string query = "?limit=100";
-        for (std::size_t i = 0; i < args.size(); ++i) {
+        for (usize i = 0; i < args.size(); ++i) {
             if (args[i] == "--after" && i + 1 < args.size()) {
                 query += "&after=" + encode(args[++i]);
             } else {
@@ -321,7 +326,7 @@ int run(Client& client, const std::string& command, const std::vector<std::strin
     }
     if (command == "resolve" && args.size() >= 2) {
         json body{{"host", std::stoll(args[0])}, {"files", json::array()}};
-        for (std::size_t i = 1; i < args.size(); ++i) {
+        for (usize i = 1; i < args.size(); ++i) {
             body["files"].push_back(std::stoll(args[i]));
         }
         return print(client.send(Post, "/resolve", body.dump()));
@@ -334,7 +339,7 @@ int run(Client& client, const std::string& command, const std::vector<std::strin
     }
     if (command == "jobs") {
         std::string query = "?limit=100";
-        for (std::size_t i = 0; i + 1 < args.size(); i += 2) {
+        for (usize i = 0; i + 1 < args.size(); i += 2) {
             query += "&" + args[i].substr(args[i].rfind('-') + 1) + "=" + encode(args[i + 1]);
         }
         return print(client.send(Get, "/jobs" + query));
@@ -344,7 +349,7 @@ int run(Client& client, const std::string& command, const std::vector<std::strin
     }
     if ((command == "scan" || command == "hash") && !args.empty()) {
         json body{{"kind", command}, {"storage", std::stoll(args[0])}, {"options", json::object()}};
-        for (std::size_t i = 1; i < args.size(); ++i) {
+        for (usize i = 1; i < args.size(); ++i) {
             body["options"][args[i].substr(args[i].rfind('-') + 1)] = true;
         }
         return print(client.send(Post, "/jobs", body.dump()));

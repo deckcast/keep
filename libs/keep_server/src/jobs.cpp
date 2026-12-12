@@ -2,6 +2,8 @@
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/keep/jobs.hpp>
 
+#include <deckcast/base/types.hpp>
+
 #include <array>
 #include <utility>
 
@@ -30,13 +32,13 @@ constexpr std::string_view job_columns =
     "message, cancel_requested, created_ms, started_ms, finished_ms";
 
 /// The longest message that a job keeps, in bytes. Firebird keeps at most 4000 characters.
-constexpr std::size_t max_message_bytes = 2000;
+constexpr usize max_message_bytes = 2000;
 
 /// The longest JSON text of a result, in bytes. Firebird keeps at most 8000 characters.
-constexpr std::size_t max_result_bytes = 7000;
+constexpr usize max_result_bytes = 7000;
 
 /// Cuts a UTF-8 text to at most n bytes, at the start of a character.
-std::string cut_utf8(std::string_view text, std::size_t n) {
+std::string cut_utf8(std::string_view text, usize n) {
     if (text.size() <= n) {
         return std::string(text);
     }
@@ -53,13 +55,13 @@ std::string result_text(json result) {
     if (text.size() <= max_result_bytes) {
         return text;
     }
-    for (std::size_t keep = 100; keep > 0; keep /= 2) {
+    for (usize keep = 100; keep > 0; keep /= 2) {
         for (auto& [key, value] : result.items()) {
             if (value.is_array() && value.size() > keep) {
                 if (!result.contains(key + "_count")) {
                     result[key + "_count"] = value.size();
                 }
-                value.erase(value.begin() + static_cast<std::ptrdiff_t>(keep), value.end());
+                value.erase(value.begin() + static_cast<ssize>(keep), value.end());
             }
         }
         text = result.dump();
@@ -107,7 +109,7 @@ Result<std::vector<Job>> query_jobs(db::Connection& connection, std::string_view
         return bound.error();
     }
     std::vector<Job> out;
-    std::vector<Value> row(static_cast<std::size_t>(s.column_count()));
+    std::vector<Value> row(static_cast<usize>(s.column_count()));
     while (true) {
         auto step = s.step();
         if (!step) {
@@ -117,7 +119,7 @@ Result<std::vector<Job>> query_jobs(db::Connection& connection, std::string_view
             break;
         }
         for (int c = 0; c < s.column_count(); ++c) {
-            row[static_cast<std::size_t>(c)] = s.column(c);
+            row[static_cast<usize>(c)] = s.column(c);
         }
         out.push_back(read_job(row));
     }
@@ -125,8 +127,8 @@ Result<std::vector<Job>> query_jobs(db::Connection& connection, std::string_view
 }
 
 /// Runs an update and the record of the change in one transaction.
-Result<std::int64_t> update_and_record(db::Connection& connection, std::string_view sql,
-                                       std::initializer_list<Value> values, std::int64_t id) {
+Result<s64> update_and_record(db::Connection& connection, std::string_view sql, std::initializer_list<Value> values,
+                              s64 id) {
     auto tx = db::Transaction::begin(connection);
     if (!tx) {
         return tx.error();
@@ -150,13 +152,13 @@ Result<std::int64_t> update_and_record(db::Connection& connection, std::string_v
 
 /// Looks the name up in the table of kind names.
 const char* to_string(JobKind kind) noexcept {
-    const auto i = static_cast<std::size_t>(kind);
+    const auto i = static_cast<usize>(kind);
     return i < kind_names.size() ? kind_names[i] : "";
 }
 
 /// Compares the text with each kind name.
 Result<JobKind> parse_job_kind(std::string_view text) {
-    for (std::size_t i = 1; i < kind_names.size(); ++i) {
+    for (usize i = 1; i < kind_names.size(); ++i) {
         if (text == kind_names[i]) {
             return static_cast<JobKind>(i);
         }
@@ -166,13 +168,13 @@ Result<JobKind> parse_job_kind(std::string_view text) {
 
 /// Looks the name up in the table of state names.
 const char* to_string(JobState state) noexcept {
-    const auto i = static_cast<std::size_t>(state);
+    const auto i = static_cast<usize>(state);
     return i < state_names.size() ? state_names[i] : "";
 }
 
 /// Compares the text with each state name.
 Result<JobState> parse_job_state(std::string_view text) {
-    for (std::size_t i = 1; i < state_names.size(); ++i) {
+    for (usize i = 1; i < state_names.size(); ++i) {
         if (text == state_names[i]) {
             return static_cast<JobState>(i);
         }
@@ -205,8 +207,8 @@ json to_json(const Job& job) {
 }
 
 /// Inserts the row and records the change in one transaction.
-Result<std::int64_t> enqueue_job(db::Connection& connection, JobKind kind, std::optional<assets::StorageId> storage,
-                                 const json& options, std::string_view requested_by) {
+Result<s64> enqueue_job(db::Connection& connection, JobKind kind, std::optional<assets::StorageId> storage,
+                        const json& options, std::string_view requested_by) {
     if (!storage) {
         return Error{ErrorCode::invalid_argument, "A scan or a hash job needs a storage."};
     }
@@ -221,13 +223,13 @@ Result<std::int64_t> enqueue_job(db::Connection& connection, JobKind kind, std::
         "INSERT INTO keep_job (kind, job_state, storage_id, options, host_id, requested_by, progress_done, "
         "progress_total, result, message, cancel_requested, created_ms, started_ms, finished_ms) "
         "VALUES (?, ?, ?, ?, NULL, ?, 0, 0, '{}', '', 0, ?, 0, 0)",
-        {std::string(to_string(kind)), static_cast<std::int64_t>(JobState::queued), *storage,
+        {std::string(to_string(kind)), static_cast<s64>(JobState::queued), *storage,
          cut_utf8(options.is_null() ? std::string("{}") : options.dump(), 3000), cut_utf8(requested_by, 1000),
          detail::now_ms()});
     if (!ran) {
         return ran.error();
     }
-    const std::int64_t id = connection.last_insert_id();
+    const s64 id = connection.last_insert_id();
     if (auto recorded = detail::record_change(connection, "job", id, db::ChangeType::insert); !recorded) {
         return recorded.error();
     }
@@ -238,7 +240,7 @@ Result<std::int64_t> enqueue_job(db::Connection& connection, JobKind kind, std::
 }
 
 /// Selects one row by ID.
-Result<std::optional<Job>> find_job(db::Connection& connection, std::int64_t id) {
+Result<std::optional<Job>> find_job(db::Connection& connection, s64 id) {
     const Value values[] = {id};
     auto jobs = query_jobs(connection, "SELECT " + std::string(job_columns) + " FROM keep_job WHERE id = ?", values);
     if (!jobs) {
@@ -260,7 +262,7 @@ Result<std::vector<Job>> list_jobs(db::Connection& connection, const JobQuery& q
     values.reserve(4);  // At most four filters. Also avoids a false -Wstringop-overflow of GCC 13 at -O3.
     if (query.state) {
         sql += " AND job_state = ?";
-        values.emplace_back(static_cast<std::int64_t>(*query.state));
+        values.emplace_back(static_cast<s64>(*query.state));
     }
     if (query.kind) {
         sql += " AND kind = ?";
@@ -280,7 +282,7 @@ Result<std::vector<Job>> list_jobs(db::Connection& connection, const JobQuery& q
 
 /// Selects the oldest queued rows.
 Result<std::vector<Job>> queued_jobs(db::Connection& connection, int limit) {
-    const Value values[] = {static_cast<std::int64_t>(JobState::queued)};
+    const Value values[] = {static_cast<s64>(JobState::queued)};
     return query_jobs(connection,
                       "SELECT " + std::string(job_columns) + " FROM keep_job WHERE job_state = ? ORDER BY id" +
                           detail::limit_clause(connection.backend(), limit),
@@ -289,13 +291,12 @@ Result<std::vector<Job>> queued_jobs(db::Connection& connection, int limit) {
 
 /// A compare-and-set update: only one worker sees one changed row. This works the same on all back
 /// ends, with no lock syntax.
-Result<bool> claim_job(db::Connection& connection, std::int64_t id, assets::HostId host, std::int64_t now_ms) {
+Result<bool> claim_job(db::Connection& connection, s64 id, assets::HostId host, s64 now_ms) {
     auto changed = update_and_record(
         connection,
         "UPDATE keep_job SET job_state = ?, host_id = ?, started_ms = ? WHERE id = ? AND job_state = ? "
         "AND cancel_requested = 0",
-        {static_cast<std::int64_t>(JobState::running), host, now_ms, id, static_cast<std::int64_t>(JobState::queued)},
-        id);
+        {static_cast<s64>(JobState::running), host, now_ms, id, static_cast<s64>(JobState::queued)}, id);
     if (!changed) {
         return changed.error();
     }
@@ -303,7 +304,7 @@ Result<bool> claim_job(db::Connection& connection, std::int64_t id, assets::Host
 }
 
 /// Updates the two progress columns.
-Result<void> set_job_progress(db::Connection& connection, std::int64_t id, std::int64_t done, std::int64_t total) {
+Result<void> set_job_progress(db::Connection& connection, s64 id, s64 done, s64 total) {
     auto changed = update_and_record(
         connection, "UPDATE keep_job SET progress_done = ?, progress_total = ? WHERE id = ?", {done, total, id}, id);
     if (!changed) {
@@ -313,14 +314,14 @@ Result<void> set_job_progress(db::Connection& connection, std::int64_t id, std::
 }
 
 /// Writes the final state, the result and the message.
-Result<void> finish_job(db::Connection& connection, std::int64_t id, JobState state, const json& result,
-                        std::string_view message, std::int64_t now_ms) {
+Result<void> finish_job(db::Connection& connection, s64 id, JobState state, const json& result,
+                        std::string_view message, s64 now_ms) {
     if (!is_finished(state)) {
         return Error{ErrorCode::invalid_argument, "A job finishes as done, failed or cancelled."};
     }
     auto changed = update_and_record(
         connection, "UPDATE keep_job SET job_state = ?, result = ?, message = ?, finished_ms = ? WHERE id = ?",
-        {static_cast<std::int64_t>(state), result_text(result.is_object() ? result : json::object()),
+        {static_cast<s64>(state), result_text(result.is_object() ? result : json::object()),
          cut_utf8(message, max_message_bytes), now_ms, id},
         id);
     if (!changed) {
@@ -333,14 +334,14 @@ Result<void> finish_job(db::Connection& connection, std::int64_t id, JobState st
 }
 
 /// Cancels a queued job at once, or sets the flag of a running job.
-Result<JobState> request_cancel(db::Connection& connection, std::int64_t id, std::int64_t now_ms) {
-    auto cancelled = update_and_record(
-        connection,
-        "UPDATE keep_job SET job_state = ?, cancel_requested = 1, finished_ms = ?, message = ? "
-        "WHERE id = ? AND job_state = ?",
-        {static_cast<std::int64_t>(JobState::cancelled), now_ms, std::string("Cancelled before it started."), id,
-         static_cast<std::int64_t>(JobState::queued)},
-        id);
+Result<JobState> request_cancel(db::Connection& connection, s64 id, s64 now_ms) {
+    auto cancelled =
+        update_and_record(connection,
+                          "UPDATE keep_job SET job_state = ?, cancel_requested = 1, finished_ms = ?, message = ? "
+                          "WHERE id = ? AND job_state = ?",
+                          {static_cast<s64>(JobState::cancelled), now_ms, std::string("Cancelled before it started."),
+                           id, static_cast<s64>(JobState::queued)},
+                          id);
     if (!cancelled) {
         return cancelled.error();
     }
@@ -349,7 +350,7 @@ Result<JobState> request_cancel(db::Connection& connection, std::int64_t id, std
     }
     auto flagged =
         update_and_record(connection, "UPDATE keep_job SET cancel_requested = 1 WHERE id = ? AND job_state = ?",
-                          {id, static_cast<std::int64_t>(JobState::running)}, id);
+                          {id, static_cast<s64>(JobState::running)}, id);
     if (!flagged) {
         return flagged.error();
     }
@@ -367,7 +368,7 @@ Result<JobState> request_cancel(db::Connection& connection, std::int64_t id, std
 }
 
 /// Reads the flag.
-Result<bool> cancel_requested(db::Connection& connection, std::int64_t id) {
+Result<bool> cancel_requested(db::Connection& connection, s64 id) {
     auto rows = connection.query("SELECT cancel_requested FROM keep_job WHERE id = ?", {id});
     if (!rows) {
         return rows.error();
@@ -379,21 +380,20 @@ Result<bool> cancel_requested(db::Connection& connection, std::int64_t id) {
 }
 
 /// Updates all running rows of the host, then records one change for each.
-Result<std::int64_t> fail_running_jobs(db::Connection& connection, assets::HostId host, std::string_view message,
-                                       std::int64_t now_ms) {
+Result<s64> fail_running_jobs(db::Connection& connection, assets::HostId host, std::string_view message, s64 now_ms) {
     auto rows = connection.query("SELECT id FROM keep_job WHERE job_state = ? AND host_id = ?",
-                                 {static_cast<std::int64_t>(JobState::running), host});
+                                 {static_cast<s64>(JobState::running), host});
     if (!rows) {
         return rows.error();
     }
-    std::int64_t count = 0;
+    s64 count = 0;
     for (const auto& row : rows.value().rows) {
-        const std::int64_t id = as_int(row[0]);
+        const s64 id = as_int(row[0]);
         auto changed = update_and_record(
             connection,
             "UPDATE keep_job SET job_state = ?, message = ?, finished_ms = ? WHERE id = ? AND job_state = ?",
-            {static_cast<std::int64_t>(JobState::failed), cut_utf8(message, max_message_bytes), now_ms, id,
-             static_cast<std::int64_t>(JobState::running)},
+            {static_cast<s64>(JobState::failed), cut_utf8(message, max_message_bytes), now_ms, id,
+             static_cast<s64>(JobState::running)},
             id);
         if (!changed) {
             return changed.error();
@@ -407,8 +407,8 @@ Result<std::int64_t> fail_running_jobs(db::Connection& connection, assets::HostI
 Result<bool> has_open_job(db::Connection& connection, JobKind kind, assets::StorageId storage) {
     auto rows =
         connection.query("SELECT COUNT(*) FROM keep_job WHERE kind = ? AND storage_id = ? AND job_state IN (?, ?)",
-                         {std::string(to_string(kind)), storage, static_cast<std::int64_t>(JobState::queued),
-                          static_cast<std::int64_t>(JobState::running)});
+                         {std::string(to_string(kind)), storage, static_cast<s64>(JobState::queued),
+                          static_cast<s64>(JobState::running)});
     if (!rows) {
         return rows.error();
     }
@@ -416,14 +416,14 @@ Result<bool> has_open_job(db::Connection& connection, JobKind kind, assets::Stor
 }
 
 /// Selects the largest creation time of the kind and storage.
-Result<std::int64_t> last_job_ms(db::Connection& connection, JobKind kind, assets::StorageId storage) {
+Result<s64> last_job_ms(db::Connection& connection, JobKind kind, assets::StorageId storage) {
     auto rows = connection.query("SELECT MAX(created_ms) FROM keep_job WHERE kind = ? AND storage_id = ?",
                                  {std::string(to_string(kind)), storage});
     if (!rows) {
         return rows.error();
     }
     if (rows.value().rows.empty()) {
-        return std::int64_t{0};
+        return s64{0};
     }
     return as_int(rows.value().rows.front()[0]);
 }

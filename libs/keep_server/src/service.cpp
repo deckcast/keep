@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/assets/paths.hpp>
 #include <deckcast/base/path.hpp>
+#include <deckcast/base/types.hpp>
 #include <deckcast/db/changes.hpp>
 #include <deckcast/keep/jobs.hpp>
 #include <deckcast/keep/runner.hpp>
@@ -32,8 +33,8 @@ Reply fail(int status, std::string_view code, std::string_view message) {
 }
 
 /// Reads a whole decimal integer. Gives no value for a bad text.
-std::optional<std::int64_t> to_int(std::string_view text) {
-    std::int64_t value = 0;
+std::optional<s64> to_int(std::string_view text) {
+    s64 value = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
     if (text.empty() || ec != std::errc{} || end != text.data() + text.size()) {
         return std::nullopt;
@@ -42,7 +43,7 @@ std::optional<std::int64_t> to_int(std::string_view text) {
 }
 
 /// Reads an integer parameter. A missing parameter gives the fallback; a bad one gives an error.
-Result<std::int64_t> int_param(const Params& params, std::string_view name, std::int64_t fallback) {
+Result<s64> int_param(const Params& params, std::string_view name, s64 fallback) {
     const auto it = params.find(name);
     if (it == params.end() || it->second.empty()) {
         return fallback;
@@ -54,7 +55,7 @@ Result<std::int64_t> int_param(const Params& params, std::string_view name, std:
 }
 
 /// Gives the time now in milliseconds since 1970.
-std::int64_t detail_now_ms() {
+s64 detail_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
         .count();
 }
@@ -166,7 +167,7 @@ Reply Service::list_assets(const Caller& caller, const Params& params) {
         query.on_storage = storage.value();
     }
     query.after = after.value();
-    query.limit = static_cast<int>(std::clamp<std::int64_t>(limit.value(), 0, 501));
+    query.limit = static_cast<int>(std::clamp<s64>(limit.value(), 0, 501));
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -485,7 +486,7 @@ Reply Service::resolve(const Caller& caller, std::string_view body) {
         return fail(resolved.error());
     }
     json items = json::array();
-    for (std::size_t i = 0; i < files.size(); ++i) {
+    for (usize i = 0; i < files.size(); ++i) {
         json item{{"file", files[i]}};
         if (const auto& r = resolved.value()[i]) {
             item["path"] = path_to_utf8(r->path);
@@ -568,7 +569,7 @@ std::variant<Download, Reply> Service::download(const Caller& caller, assets::Fi
         return fail(resolved.error());
     }
     std::error_code ec;
-    const std::uint64_t size = std::filesystem::file_size(resolved.value().path, ec);
+    const u64 size = std::filesystem::file_size(resolved.value().path, ec);
     if (ec) {
         return fail(Error{ErrorCode::io, "Cannot read the size of the file: " + ec.message() + "."});
     }
@@ -654,7 +655,7 @@ Reply Service::list_jobs(const Caller& caller, const Params& params) {
         query.storage = storage.value();
     }
     query.before = before.value();
-    query.limit = static_cast<int>(std::clamp<std::int64_t>(limit.value(), 1, 500));
+    query.limit = static_cast<int>(std::clamp<s64>(limit.value(), 1, 500));
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -675,7 +676,7 @@ Reply Service::list_jobs(const Caller& caller, const Params& params) {
 }
 
 /// Finds one job.
-Reply Service::get_job(const Caller& caller, std::int64_t id) {
+Reply Service::get_job(const Caller& caller, s64 id) {
     if (auto denied = require(caller, Role::reader)) {
         return *denied;
     }
@@ -712,7 +713,7 @@ Reply Service::add_job(const Caller& caller, std::string_view body) {
     if (!j.value().contains("storage") || !j.value()["storage"].is_number_integer()) {
         return fail(400, "invalid_argument", "The body needs \"storage\": the ID of a storage.");
     }
-    const auto storage = j.value()["storage"].get<std::int64_t>();
+    const auto storage = j.value()["storage"].get<s64>();
     json options = j.value().value("options", json::object());
     if (!options.is_object()) {
         return fail(400, "invalid_argument", "\"options\" must be an object.");
@@ -743,7 +744,7 @@ Reply Service::add_job(const Caller& caller, std::string_view body) {
 }
 
 /// Sets the cancel flag in the table, and tells the runner of this process.
-Reply Service::cancel_job(const Caller& caller, std::int64_t id) {
+Reply Service::cancel_job(const Caller& caller, s64 id) {
     if (auto denied = require(caller, Role::admin)) {
         return *denied;
     }
@@ -780,14 +781,14 @@ Reply Service::create_upload(const Caller& caller, std::string_view length, std:
                     "Deferred lengths are not supported.");
     }
     const auto max = uploads_->settings().max_size;
-    if (max > 0 && static_cast<std::uint64_t>(*size) > max) {
+    if (max > 0 && static_cast<u64>(*size) > max) {
         return fail(413, "too_large", "The file is larger than " + std::to_string(max) + " bytes.");
     }
     auto parsed = parse_upload_metadata(metadata);
     if (!parsed) {
         return fail(parsed.error());
     }
-    auto upload = uploads_->create(caller.token, static_cast<std::uint64_t>(*size), parsed.value());
+    auto upload = uploads_->create(caller.token, static_cast<u64>(*size), parsed.value());
     if (!upload) {
         return fail(upload.error());
     }
@@ -823,8 +824,7 @@ Reply Service::list_uploads(const Caller& caller, const Params& params) {
     if (!limit) {
         return fail(limit.error());
     }
-    auto uploads =
-        uploads_->list(caller.token, all, static_cast<int>(std::clamp<std::int64_t>(limit.value(), 0, 1000)));
+    auto uploads = uploads_->list(caller.token, all, static_cast<int>(std::clamp<s64>(limit.value(), 0, 1000)));
     if (!uploads) {
         return fail(uploads.error());
     }
@@ -851,8 +851,7 @@ Reply Service::patch_upload(const Caller& caller, std::string_view uuid, std::st
     if (!at || *at < 0) {
         return fail(400, "invalid_argument", "Upload-Offset must be a byte offset.");
     }
-    auto upload =
-        uploads_->append(uuid, caller.token, permits(caller.role, Role::admin), static_cast<std::uint64_t>(*at), data);
+    auto upload = uploads_->append(uuid, caller.token, permits(caller.role, Role::admin), static_cast<u64>(*at), data);
     if (!upload) {
         return fail(upload.error());
     }

@@ -9,6 +9,7 @@
 #include <deckcast/assets/store.hpp>
 #include <deckcast/assets/types.hpp>
 #include <deckcast/base/result.hpp>
+#include <deckcast/base/types.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -26,7 +27,7 @@ inline constexpr std::string_view api_prefix = "/api/v1";
 inline constexpr int api_version = 1;
 
 /// What a token permits. Each role permits all that the roles before it permit, except host.
-enum class Role : std::uint8_t {
+enum class Role : u8 {
     reader = 1,  ///< Queries and downloads.
     editor = 2,  ///< Also uploads and changes of assets and files.
     admin = 3,   ///< Also storages, mounts, hosts and tokens.
@@ -58,10 +59,10 @@ enum class Role : std::uint8_t {
 [[nodiscard]] Result<assets::StorageKind> parse_storage_kind(std::string_view text);
 
 /// Gives the purpose flags as a list of names, for example ["library", "cache"].
-[[nodiscard]] nlohmann::json purposes_json(std::uint32_t purposes);
+[[nodiscard]] nlohmann::json purposes_json(u32 purposes);
 
 /// Reads a list of purpose names. An unknown name gives ErrorCode::invalid_argument.
-[[nodiscard]] Result<std::uint32_t> parse_purposes(const nlohmann::json& list);
+[[nodiscard]] Result<u32> parse_purposes(const nlohmann::json& list);
 
 /// Gives the JSON form of a host.
 [[nodiscard]] nlohmann::json to_json(const assets::Host& host);
@@ -91,8 +92,8 @@ enum class Role : std::uint8_t {
 
 /// A part of a file for a download.
 struct ByteRange {
-    std::uint64_t offset{0};  ///< The first byte.
-    std::uint64_t length{0};  ///< The number of bytes.
+    u64 offset{0};  ///< The first byte.
+    u64 length{0};  ///< The number of bytes.
 
     /// Compares all the fields.
     friend bool operator==(const ByteRange&, const ByteRange&) = default;
@@ -102,6 +103,6 @@ struct ByteRange {
 /// "bytes=100-" or "bytes=-100". An empty header gives no value (the whole file). A range that
 /// starts after the end gives ErrorCode::conflict (status 416). Other forms, also many ranges, give
 /// no value, as RFC 9110 permits.
-[[nodiscard]] Result<std::optional<ByteRange>> parse_range(std::string_view header, std::uint64_t size);
+[[nodiscard]] Result<std::optional<ByteRange>> parse_range(std::string_view header, u64 size);
 
 }  // namespace dc::keep

@@ -23,6 +23,12 @@
 # - FetchContent: only the "-src" and "-subbuild" folders, one entry for each job and each
 #   version of cmake/Dependencies.cmake and cmake/ThorVG.cmake. The "-build" folders are not
 #   kept, because ccache makes them again quickly.
+#
+# Test selection. A pull request runs only the tests of the code that it changes, and of the code that uses
+# it. external/core/tools/ci_select.py reads the CMake code model and the changed files; a new external/core
+# commit counts as the core files that changed. A change that is in no target (for example this file, cmake/*
+# or vcpkg.json) runs all the tests. Each push to main, the nightly run and a manual run run all the tests.
+# See docs/ci-test-selection.md in core.
 name: CI
 
 # Changes that touch only documentation do not run the compiler jobs (project policy).
@@ -39,13 +45,18 @@ on:
       - "docs/**"
       - "**/*.md"
       - "LICENSE"
+  # The nightly run tests all the code, also the code that no pull request changed.
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new push to a pull request cancels the older run of the same pull request.
+# A new push to a pull request cancels the older run of the same pull request. On main, the run in progress
+# finishes, and a new push replaces the run that waits in the queue, so main tests only its newest commit.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -192,12 +203,35 @@ jobs:
             build/${{ matrix.preset }}/_deps/*-subbuild
           key: deps-${{ matrix.preset }}-${{ hashFiles('cmake/KeepDependencies.cmake', 'external/core/cmake/*.cmake') }}
 
+      - name: Ask CMake for the code model
+        run: cmake -E make_directory build/${{ matrix.preset }}/.cmake/api/v1/query && cmake -E touch build/${{ matrix.preset }}/.cmake/api/v1/query/codemodel-v2
       - name: Configure
         run: cmake --preset ${{ matrix.preset }} ${{ matrix.configure_args }}
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
+      - name: Select the tests
+        id: select
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ ! -f external/core/tools/ci_select.py ]; then echo "The pinned core has no tools/ci_select.py. All the tests run."; exit 0; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then py=python; else py=python3; fi
+          "$py" -I external/core/tools/ci_select.py --build build/${{ matrix.preset }} --base "$BASE_SHA" \
+            --ignore 'external/core/.github/*' --ignore 'external/core/tools/*' \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - name: Test
-        run: ctest --preset ${{ matrix.preset }}
+        shell: bash
+        env:
+          SELECTED: ${{ steps.select.outputs.tests_file }}
+        run: |
+          filter=()
+          if [ -n "$SELECTED" ]; then
+            if [ ! -s "$SELECTED" ]; then echo "This change affects no tests."; exit 0; fi
+            filter=(--tests-from-file "$SELECTED")
+          fi
+          ctest --preset ${{ matrix.preset }} "${filter[@]}"
       - name: Save FetchContent sources
         if: always() && env.SAVE_CACHES == 'true' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -331,12 +365,35 @@ jobs:
             build/linux-servers/_deps/*-src
             build/linux-servers/_deps/*-subbuild
           key: deps-linux-servers-${{ hashFiles('cmake/KeepDependencies.cmake', 'external/core/cmake/*.cmake') }}
+      - name: Ask CMake for the code model
+        run: cmake -E make_directory build/linux-servers/.cmake/api/v1/query && cmake -E touch build/linux-servers/.cmake/api/v1/query/codemodel-v2
       - name: Configure
         run: cmake --preset linux-servers
       - name: Build
         run: cmake --build --preset linux-servers
+      - name: Select the tests
+        id: select
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ ! -f external/core/tools/ci_select.py ]; then echo "The pinned core has no tools/ci_select.py. All the tests run."; exit 0; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then py=python; else py=python3; fi
+          "$py" -I external/core/tools/ci_select.py --build build/linux-servers --base "$BASE_SHA" \
+            --ignore 'external/core/.github/*' --ignore 'external/core/tools/*' \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
       - name: Test
-        run: ctest --preset linux-servers
+        shell: bash
+        env:
+          SELECTED: ${{ steps.select.outputs.tests_file }}
+        run: |
+          filter=()
+          if [ -n "$SELECTED" ]; then
+            if [ ! -s "$SELECTED" ]; then echo "This change affects no tests."; exit 0; fi
+            filter=(--tests-from-file "$SELECTED")
+          fi
+          ctest --preset linux-servers "${filter[@]}"
       - name: Show ccache statistics
         if: always()
         run: ccache --show-stats
@@ -402,13 +459,31 @@ jobs:
           echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
           echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
 
+      - name: Ask CMake for the code model
+        run: cmake -E make_directory build/linux-bench/.cmake/api/v1/query && cmake -E touch build/linux-bench/.cmake/api/v1/query/codemodel-v2
       - name: Configure
         run: cmake --preset linux-bench
       - name: Build
         run: cmake --build --preset linux-bench
-      - name: Run benchmarks
+      - name: Select the benchmarks
+        id: select
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          if [ ! -f external/core/tools/ci_select.py ]; then echo "The pinned core has no tools/ci_select.py. All the tests run."; exit 0; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then py=python; else py=python3; fi
+          "$py" -I external/core/tools/ci_select.py --build build/linux-bench --base "$BASE_SHA" \
+            --ignore 'external/core/.github/*' --ignore 'external/core/tools/*' \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Run benchmarks
+        env:
+          AFFECTED: ${{ steps.select.outputs.targets_file }}
+        run: |
+          # A pull request runs only the benchmarks of the targets that it changes.
           for bench in build/linux-bench/libs/*/keep_*_bench; do
+            if [ -n "$AFFECTED" ] && ! grep -qx "$(basename "$bench")" "$AFFECTED"; then continue; fi
             "$bench" --benchmark_min_time=0.2s --benchmark_repetitions=3 --benchmark_report_aggregates_only=true \
               --benchmark_out="bench-new/$(basename "$bench").json" --benchmark_out_format=json
           done

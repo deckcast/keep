@@ -53,9 +53,10 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels the older run of the same pull request.
+# A new push to a pull request cancels the older run of the same pull request. On main, the run in progress
+# finishes, and a new push replaces the run that waits in the queue, so main tests only its newest commit.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

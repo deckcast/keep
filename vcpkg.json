@@ -20,6 +20,7 @@
     {
       "name": "drogon",
       "default-features": false
-    }
+    },
+    "xxhash"
   ]
 }

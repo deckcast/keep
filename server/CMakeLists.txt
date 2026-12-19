@@ -15,4 +15,6 @@ dc_add_about(keepd
   REPOSITORY https://github.com/deckcast/keep
   LICENSE GPL-3.0-or-later
   LICENSE_FILE ${PROJECT_SOURCE_DIR}/LICENSE)
+# The app icon in the Windows program file. See external/core/docs/app-icons.md.
+dc_add_app_icon(keepd PRODUCT keep CONSOLE)
 install(TARGETS keepd RUNTIME DESTINATION bin)

@@ -12,8 +12,10 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-option(KEEP_BUILD_TESTS "Build the GoogleTest executables of Keep" ON)
-option(KEEP_BUILD_BENCHMARKS "Build the Google Benchmark executables of Keep" OFF)
+# The shared presets of core set the defaults of these options (cmake/presets/app-presets.json).
+include(external/core/cmake/AppOptions.cmake)
+dc_app_option(KEEP_BUILD_TESTS TESTS "Build the GoogleTest executables of Keep" ON)
+dc_app_option(KEEP_BUILD_BENCHMARKS BENCHMARKS "Build the Google Benchmark executables of Keep" OFF)
 option(KEEP_BUILD_SERVER "Build keepd and keepctl (needs Drogon)" ON)
 
 # Core is a git submodule. Its own tests, benchmarks and examples are not built here: core's CI

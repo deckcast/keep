@@ -18,3 +18,17 @@ dc_add_about(keepd
 # The app icon in the Windows program file. See external/core/docs/app-icons.md.
 dc_add_app_icon(keepd PRODUCT keep CONSOLE)
 install(TARGETS keepd RUNTIME DESTINATION bin)
+
+# The tests of the routes. They start Drogon on a free port of this computer.
+if(KEEP_BUILD_TESTS)
+  add_executable(keepd_tests
+    src/http.cpp
+    tests/http_test.cpp)
+  target_include_directories(keepd_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/libs/keep_server/tests)
+  target_link_libraries(keepd_tests PRIVATE
+    deckcast::keep_server keep_test_support Drogon::Drogon GTest::gtest_main)
+  dc_set_warnings(keepd_tests)
+  gtest_discover_tests(keepd_tests PROPERTIES LABELS unit)
+endif()

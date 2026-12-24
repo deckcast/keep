@@ -4,7 +4,7 @@ This document gives the API of `keepd` in phase K1. The design is in [design.md]
 
 ## 1 General rules
 
-1. All paths start with `/api/v1`.
+1. All paths start with `/api/v1`. Each other path gives the status 404. `keepd` does not send files from its working folder.
 2. The request and response bodies are JSON in UTF-8. The content of a file is the only exception.
 3. Times are in milliseconds since 1970-01-01 (UTC).
 4. IDs are the database IDs. Each host, storage and asset also has a UUID.

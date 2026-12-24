@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace dc::keep::server {
@@ -216,6 +217,28 @@ JsonHandler with_id(const std::string& text, F f) {
     return [id = *id, f = std::move(f)](const Caller& caller) { return f(caller, id); };
 }
 
+/// Tells if a path can belong to the API: it starts with the prefix of the API and has no "..".
+bool is_api_path(std::string_view path) {
+    return path.starts_with(api_prefix) && path.substr(api_prefix.size()).starts_with('/') &&
+           path.find("..") == std::string_view::npos;
+}
+
+/// Stops the file server of Drogon. It is on by default, and it sends files from the working folder of
+/// keepd to a request with no token. Keep sends files only through GET /files/{id}/content.
+void stop_file_server(drogon::HttpAppFramework& app) {
+    // Each path outside the API gets the same reply, so that the reply does not tell if a file exists.
+    app.registerSyncAdvice([](const HttpRequestPtr& request) {
+        if (is_api_path(request->path())) {
+            return HttpResponsePtr();
+        }
+        return to_response(
+            Reply{404, nlohmann::json{{"code", "not_found"}, {"message", "The path is not in the API."}}});
+    });
+    // For an API path with no route: permit no file type, and no index.html of a folder.
+    app.setFileTypes({});
+    app.setImplicitPageEnable(false);
+}
+
 }  // namespace
 
 /// Registers each route with the method and connects it to the handler of the service.
@@ -230,6 +253,7 @@ void register_routes(Service& service, trantor::ConcurrentTaskQueue& workers, u6
     auto d = std::make_shared<Dispatcher>(service, workers, max_json_bytes);
     auto& app = drogon::app();
     const std::string api(api_prefix);
+    stop_file_server(app);
 
     app.registerHandler(
         api + "/status",

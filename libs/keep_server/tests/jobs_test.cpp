@@ -135,27 +135,25 @@ TEST(JobRunner, Schedule) {
     EXPECT_EQ(runner.schedule(2000).value(), 0);
 }
 
-/// The job handlers check the role and the body.
+/// The job handlers check the body and the state.
 TEST(JobService, Handlers) {
     KeepHost keep;
     JobRunner runner(*keep.pool_, keep.host_);
     keep.service_->attach(&runner, nullptr);
     const auto body = nlohmann::json{{"kind", "scan"}, {"storage", keep.storage_}}.dump();
-    EXPECT_EQ(keep.service_->add_job(keep.caller(Role::editor), body).status, 403);
     EXPECT_EQ(keep.service_->add_job(keep.caller(Role::admin), R"({"kind":"x","storage":1})").status, 400);
     EXPECT_EQ(keep.service_->add_job(keep.caller(Role::admin), R"({"kind":"scan","storage":99999})").status, 404);
     auto added = keep.service_->add_job(keep.caller(Role::admin), body);
     ASSERT_EQ(added.status, 201) << added.body.dump();
     const auto id = added.body["id"].get<s64>();
     EXPECT_EQ(added.body["state"], "queued");
-    EXPECT_EQ(keep.service_->get_job(keep.caller(Role::reader), id).status, 200);
-    EXPECT_EQ(keep.service_->list_jobs(keep.caller(Role::reader), {}).body["items"].size(), 1U);
-    EXPECT_EQ(keep.service_->cancel_job(keep.caller(Role::reader), id).status, 403);
-    auto cancelled = keep.service_->cancel_job(keep.caller(Role::admin), id);
+    EXPECT_EQ(keep.service_->get_job(id).status, 200);
+    EXPECT_EQ(keep.service_->list_jobs({}).body["items"].size(), 1U);
+    auto cancelled = keep.service_->cancel_job(id);
     EXPECT_EQ(cancelled.status, 200);
     EXPECT_EQ(cancelled.body["state"], "cancelled");
-    EXPECT_EQ(keep.service_->cancel_job(keep.caller(Role::admin), id).status, 409);
-    EXPECT_EQ(keep.service_->get_job(keep.caller(Role::reader), 424242).status, 404);
+    EXPECT_EQ(keep.service_->cancel_job(id).status, 409);
+    EXPECT_EQ(keep.service_->get_job(424242).status, 404);
 }
 
 }  // namespace

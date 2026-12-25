@@ -4,13 +4,15 @@
 
 /// @file
 /// The request handlers of keepd, without the HTTP layer: each handler takes the parsed request
-/// and gives a status and a JSON body. keepd connects them to Drogon. The tests call them directly.
+/// and gives a status and a JSON body. make_api() connects them to the routes, which check the role of
+/// the caller first.
 /// See docs/api.md.
 
 #include <deckcast/assets/types.hpp>
 #include <deckcast/base/types.hpp>
 #include <deckcast/keep/api.hpp>
 #include <deckcast/keep/pool.hpp>
+#include <deckcast/server/router.hpp>
 
 #include <cstddef>
 #include <span>
@@ -39,13 +41,8 @@ struct Reply {
 /// The query parameters of a request, by name.
 using Params = std::map<std::string, std::string, std::less<>>;
 
-/// Who sent a request: the token that it showed.
-struct Caller {
-    s64 token{0};                        ///< The token ID.
-    std::string name;                    ///< The name of the token.
-    Role role{Role::reader};             ///< What the token permits.
-    std::optional<assets::HostId> host;  ///< The host of a host token.
-};
+/// Who sent a request. The role is the name of a Role, and the subject is the host of a host token.
+using server::Caller;
 
 /// The plan of a download: the file to send and the part of it.
 struct Download {
@@ -66,45 +63,38 @@ public:
     /// Uses the pool, and the host ID of the Keep server for resolve and mount checks.
     Service(StorePool& pool, assets::HostId self, std::string host_uuid);
 
-    /// Checks an Authorization header ("Bearer keep_..."). A missing, unknown or revoked token
-    /// gives a reply with status 401.
-    [[nodiscard]] std::variant<Caller, Reply> authenticate(std::string_view authorization);
-
-    /// Gives a reply with status 403 when the caller does not have the needed role, or no value.
-    [[nodiscard]] static std::optional<Reply> require(const Caller& caller, Role need);
-
     /// GET /status: the API version and the host of the server. No token is necessary.
     [[nodiscard]] Reply status() const;
 
     /// GET /assets: one page of assets. Parameters: q, kind, state, storage, after, limit.
-    [[nodiscard]] Reply list_assets(const Caller& caller, const Params& params);
+    [[nodiscard]] Reply list_assets(const Params& params);
 
     /// GET /assets/{id}: the asset, its files and their replicas.
-    [[nodiscard]] Reply get_asset(const Caller& caller, assets::AssetId id);
+    [[nodiscard]] Reply get_asset(assets::AssetId id);
 
     /// GET /files/{id}: the file and its replicas.
-    [[nodiscard]] Reply get_file(const Caller& caller, assets::FileId id);
+    [[nodiscard]] Reply get_file(assets::FileId id);
 
     /// GET /storages: all storages with the number of their replicas.
-    [[nodiscard]] Reply list_storages(const Caller& caller);
+    [[nodiscard]] Reply list_storages();
 
     /// GET /storages/{id}: one storage with its mounts.
-    [[nodiscard]] Reply get_storage(const Caller& caller, assets::StorageId id);
+    [[nodiscard]] Reply get_storage(assets::StorageId id);
 
     /// POST /storages: adds a storage (admin).
-    [[nodiscard]] Reply add_storage(const Caller& caller, std::string_view body);
+    [[nodiscard]] Reply add_storage(std::string_view body);
 
     /// PUT /storages/{id}: changes a storage (admin). Keys that are missing keep their values.
-    [[nodiscard]] Reply update_storage(const Caller& caller, assets::StorageId id, std::string_view body);
+    [[nodiscard]] Reply update_storage(assets::StorageId id, std::string_view body);
 
     /// POST /storages/{id}/prepare: writes the marker in the root of the mount of the Keep host (admin).
-    [[nodiscard]] Reply prepare_storage(const Caller& caller, assets::StorageId id);
+    [[nodiscard]] Reply prepare_storage(assets::StorageId id);
 
     /// GET /hosts: all hosts.
-    [[nodiscard]] Reply list_hosts(const Caller& caller);
+    [[nodiscard]] Reply list_hosts();
 
     /// GET /hosts/{id}/mounts: the mounts of a host.
-    [[nodiscard]] Reply host_mounts(const Caller& caller, assets::HostId host);
+    [[nodiscard]] Reply host_mounts(assets::HostId host);
 
     /// PUT /hosts/{id}/mounts/{storage}: sets a mount (admin, or the host itself).
     [[nodiscard]] Reply set_mount(const Caller& caller, assets::HostId host, assets::StorageId storage,
@@ -112,15 +102,14 @@ public:
 
     /// POST /resolve: {"host": id, "files": [ids]} gives the path of each file on the host, or
     /// its sources. At most 1000 files.
-    [[nodiscard]] Reply resolve(const Caller& caller, std::string_view body);
+    [[nodiscard]] Reply resolve(std::string_view body);
 
     /// GET /changes?after=: the changes of the module "assets" after an ID, at most 1000.
-    [[nodiscard]] Reply changes(const Caller& caller, const Params& params);
+    [[nodiscard]] Reply changes(const Params& params);
 
     /// GET /files/{id}/content: plans a download from a replica that the Keep host can read. A
     /// Range header gives part of the file. Errors come as a reply.
-    [[nodiscard]] std::variant<Download, Reply> download(const Caller& caller, assets::FileId id,
-                                                         std::string_view range);
+    [[nodiscard]] std::variant<Download, Reply> download(assets::FileId id, std::string_view range);
 
     /// Checks the mounts of the Keep host, and tells the pool. keepd runs it each 60 s.
     [[nodiscard]] Reply check_mounts();
@@ -129,16 +118,16 @@ public:
     void attach(JobRunner* runner, Uploads* uploads) noexcept;
 
     /// GET /jobs: one page of jobs, newest first. Parameters: state, kind, storage, before, limit.
-    [[nodiscard]] Reply list_jobs(const Caller& caller, const Params& params);
+    [[nodiscard]] Reply list_jobs(const Params& params);
 
     /// GET /jobs/{id}: one job.
-    [[nodiscard]] Reply get_job(const Caller& caller, s64 id);
+    [[nodiscard]] Reply get_job(s64 id);
 
     /// POST /jobs: {"kind": "scan" or "hash", "storage": id, "options": {...}} adds a job (admin).
     [[nodiscard]] Reply add_job(const Caller& caller, std::string_view body);
 
     /// POST /jobs/{id}/cancel: stops a queued or running job (admin).
-    [[nodiscard]] Reply cancel_job(const Caller& caller, s64 id);
+    [[nodiscard]] Reply cancel_job(s64 id);
 
     /// POST /uploads: makes an upload from the headers Upload-Length and Upload-Metadata (editor).
     /// The reply has status 201 and the upload as JSON.

@@ -45,22 +45,4 @@ TEST(Settings, Errors) {
     EXPECT_EQ(parse_settings(R"({"prot": 80})").error().code, ErrorCode::invalid_argument);
 }
 
-/// Plain HTTP is refused on an address that is not loopback, unless the settings allow it.
-TEST(Settings, PlainHttp) {
-    dc::keep::ServerSettings s;
-    EXPECT_TRUE(dc::keep::check_settings(s).ok());
-    s.listen = "0.0.0.0";
-    EXPECT_EQ(dc::keep::check_settings(s).error().code, ErrorCode::invalid_argument);
-    s.allow_plain_http = true;
-    EXPECT_TRUE(dc::keep::check_settings(s).ok());
-    s.allow_plain_http = false;
-    s.tls_cert = "c.pem";
-    EXPECT_FALSE(dc::keep::check_settings(s).ok());
-    s.tls_key = "k.pem";
-    EXPECT_TRUE(dc::keep::check_settings(s).ok());
-    EXPECT_TRUE(dc::keep::is_loopback("127.0.0.1"));
-    EXPECT_TRUE(dc::keep::is_loopback("::1"));
-    EXPECT_FALSE(dc::keep::is_loopback("10.0.0.1"));
-}
-
 }  // namespace

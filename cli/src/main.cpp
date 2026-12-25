@@ -5,25 +5,29 @@
 /// keepctl: the command-line client of DeckCast Keep. See docs/keepctl.md.
 
 #include <deckcast/base/about.hpp>
+#include <deckcast/base/crypto.hpp>
+#include <deckcast/base/path.hpp>
 #include <deckcast/base/types.hpp>
+#include <deckcast/client/server_link.hpp>
 #include <deckcast/keep/api.hpp>
-
-#include <drogon/HttpClient.h>
-#include <trantor/net/EventLoopThread.h>
+#include <deckcast/net/http.hpp>
 
 #include <algorithm>
-#include <cstdint>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
-using dc::u32;
 using dc::u64;
+using dc::u8;
 using dc::usize;
 
 namespace dc::keep {
@@ -33,9 +37,12 @@ dc::AboutInfo about_info();
 
 namespace {
 
-using drogon::HttpClient;
-using drogon::HttpRequest;
+using dc::client::ApiRequest;
+using dc::net::url_encode;
 using nlohmann::json;
+
+/// The response of the server. No value: no response arrived.
+using Response = std::optional<dc::net::HttpResponse>;
 
 /// The usage text.
 constexpr const char* usage =
@@ -87,106 +94,86 @@ std::string environment(const char* name) {
 #endif
 }
 
-/// Percent-encodes a query value.
-std::string encode(std::string_view text) {
-    static constexpr char hex[] = "0123456789ABCDEF";
-    std::string out;
-    for (const char ch : text) {
-        const auto c = static_cast<unsigned char>(ch);
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-            c == '.' || c == '~') {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out.push_back('%');
-            out.push_back(hex[c >> 4]);
-            out.push_back(hex[c & 15]);
-        }
-    }
-    return out;
+/// Encodes text as base64, as the Upload-Metadata header of tus needs.
+std::string base64(std::string_view text) {
+    return dc::to_base64(std::span(reinterpret_cast<const u8*>(text.data()), text.size()));
 }
 
-/// Encodes bytes as base64 with padding, as the Upload-Metadata header of tus needs.
-std::string base64(std::string_view text) {
-    static constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((text.size() + 2) / 3) * 4);
-    usize i = 0;
-    for (; i + 3 <= text.size(); i += 3) {
-        const auto n = (static_cast<u32>(static_cast<unsigned char>(text[i])) << 16) |
-                       (static_cast<u32>(static_cast<unsigned char>(text[i + 1])) << 8) |
-                       static_cast<u32>(static_cast<unsigned char>(text[i + 2]));
-        out.push_back(table[(n >> 18) & 63]);
-        out.push_back(table[(n >> 12) & 63]);
-        out.push_back(table[(n >> 6) & 63]);
-        out.push_back(table[n & 63]);
-    }
-    const usize rest = text.size() - i;
-    if (rest > 0) {
-        u32 n = static_cast<u32>(static_cast<unsigned char>(text[i])) << 16;
-        if (rest == 2) {
-            n |= static_cast<u32>(static_cast<unsigned char>(text[i + 1])) << 8;
-        }
-        out.push_back(table[(n >> 18) & 63]);
-        out.push_back(table[(n >> 12) & 63]);
-        out.push_back(rest == 2 ? table[(n >> 6) & 63] : '=');
-        out.push_back('=');
-    }
-    return out;
+/// Prints why a request got no response.
+void print_failure(const dc::Error& error) {
+    std::fprintf(stderr, "keepctl: the request failed: %s\n", error.message.c_str());
 }
 
 /// Sends requests to one server with one token.
 class Client {
 public:
-    /// Starts the event loop of the client.
-    Client(const std::string& server, std::string token) : token_(std::move(token)) {
-        loop_.run();
-        client_ = HttpClient::newHttpClient(server, loop_.getLoop());
-    }
+    /// Makes the link to the server.
+    Client(const std::string& server, std::string token)
+        : link_({true, server, std::move(token)}, dc::net::make_curl_client(options()),
+                std::string(dc::keep::api_prefix)) {}
 
-    /// Sends a request and waits for the response. Gives no value when the server cannot be reached.
-    drogon::HttpResponsePtr send(drogon::HttpMethod method, const std::string& path,
-                                 const std::string& body = std::string(), const std::string& range = std::string()) {
-        auto request = HttpRequest::newHttpRequest();
-        request->setMethod(method);
-        request->setPath(std::string(dc::keep::api_prefix) + path);
-        if (!range.empty()) {
-            request->addHeader("Range", "bytes=" + range);
-        }
+    /// Sends a request with an optional JSON body and waits for the response.
+    Response send(std::string method, const std::string& path, std::string body = {}) {
+        ApiRequest request;
+        request.method = std::move(method);
+        request.path = path;
         if (!body.empty()) {
-            request->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-            request->setBody(body);
+            request.headers.emplace_back("Content-Type", "application/json");
+            request.body = std::move(body);
         }
-        return send(request);
+        return send(std::move(request));
     }
 
-    /// Adds the token to a prepared request, sends it and waits for the response.
-    drogon::HttpResponsePtr send(const drogon::HttpRequestPtr& request) {
-        if (!token_.empty() && request->getHeader("authorization").empty()) {
-            request->addHeader("Authorization", "Bearer " + token_);
+    /// Sends a prepared request and waits for the response.
+    Response send(ApiRequest request) {
+        request.timeout = timeout;
+        auto response = link_.exchange(request);
+        if (!response) {
+            print_failure(response.error());
+            return std::nullopt;
         }
-        auto [result, response] = client_->sendRequest(request, 300.0);
-        if (result != drogon::ReqResult::Ok) {
-            const std::string why(drogon::to_string_view(result));
-            std::fprintf(stderr, "keepctl: the request failed: %s\n", why.c_str());
-            return nullptr;
+        return std::move(response).value();
+    }
+
+    /// Writes the body of a GET request to a file. Gives the size of the file.
+    std::optional<u64> download(const std::string& path, const std::filesystem::path& file) {
+        ApiRequest request;
+        request.path = path;
+        request.timeout = timeout;
+        // A part file can be from a different file of Keep, so do not continue it.
+        dc::net::DownloadOptions from_start;
+        from_start.resume = false;
+        const auto result = link_.download(request, file, from_start);
+        if (!result) {
+            print_failure(result.error());
+            return std::nullopt;
         }
-        return response;
+        return result.value().bytes;
     }
 
 private:
-    std::string token_;
-    trantor::EventLoopThread loop_;
-    drogon::HttpClientPtr client_;
+    /// The longest time for one request, or for a download with no data.
+    static constexpr std::chrono::seconds timeout{300};
+
+    /// Gives the options of the HTTP client. A range of a file can be large.
+    static dc::net::CurlClientOptions options() {
+        dc::net::CurlClientOptions o;
+        o.user_agent = "keepctl/" + dc::keep::about_info().version;
+        o.max_body = (std::numeric_limits<usize>::max)() / 2;
+        return o;
+    }
+
+    dc::client::ServerLink link_;
 };
 
 /// Prints a JSON response and gives the exit code: 0 for 2xx, 1 for other statuses.
-int print(const drogon::HttpResponsePtr& response) {
+int print(const Response& response) {
     if (!response) {
         return 1;
     }
-    const json body = json::parse(response->body(), nullptr, false);
-    const std::string text = body.is_discarded() ? std::string(response->body()) : body.dump(2);
-    const bool ok = response->statusCode() >= 200 && response->statusCode() < 300;
+    const json body = json::parse(response->body, nullptr, false);
+    const std::string text = body.is_discarded() ? response->body : body.dump(2);
+    const bool ok = response->status >= 200 && response->status < 300;
     std::fprintf(ok ? stdout : stderr, "%s\n", text.c_str());
     return ok ? 0 : 1;
 }
@@ -200,11 +187,11 @@ struct UploadOptions {
 };
 
 /// Makes a tus request for the upload API.
-drogon::HttpRequestPtr tus_request(drogon::HttpMethod method, const std::string& path) {
-    auto request = HttpRequest::newHttpRequest();
-    request->setMethod(method);
-    request->setPath(std::string(dc::keep::api_prefix) + path);
-    request->addHeader("Tus-Resumable", "1.0.0");
+ApiRequest tus_request(std::string method, std::string path) {
+    ApiRequest request;
+    request.method = std::move(method);
+    request.path = std::move(path);
+    request.headers.emplace_back("Tus-Resumable", "1.0.0");
     return request;
 }
 
@@ -247,27 +234,27 @@ int upload(Client& client, const UploadOptions& o) {
     std::string id = o.resume;
     u64 offset = 0;
     if (id.empty()) {
-        auto request = tus_request(drogon::Post, "/uploads");
-        request->addHeader("Upload-Length", std::to_string(size));
+        auto request = tus_request("POST", "/uploads");
+        request.headers.emplace_back("Upload-Length", std::to_string(size));
         std::string metadata;
         for (const auto& [key, value] : o.metadata) {
             metadata += (metadata.empty() ? "" : ",") + key + " " + base64(value);
         }
-        request->addHeader("Upload-Metadata", metadata);
-        auto response = client.send(request);
-        if (!response || response->statusCode() != drogon::k201Created) {
+        request.headers.emplace_back("Upload-Metadata", metadata);
+        auto response = client.send(std::move(request));
+        if (!response || response->status != 201) {
             return print(response);
         }
-        const std::string location = response->getHeader("location");
+        const std::string location = response->header("location");
         id = location.substr(location.rfind('/') + 1);
         std::fprintf(stderr, "keepctl: upload %s started\n", id.c_str());
     } else {
-        auto response = client.send(tus_request(drogon::Head, "/uploads/" + encode(id)));
-        if (!response || response->statusCode() >= 300) {
+        auto response = client.send(tus_request("HEAD", "/uploads/" + url_encode(id)));
+        if (!response || response->status >= 300) {
             std::fprintf(stderr, "keepctl: the upload %s cannot be continued\n", id.c_str());
             return 1;
         }
-        offset = std::stoull(response->getHeader("upload-offset"));
+        offset = std::stoull(response->header("upload-offset"));
     }
     std::ifstream in(o.file, std::ios::binary);
     std::string part;
@@ -279,86 +266,84 @@ int upload(Client& client, const UploadOptions& o) {
             std::fprintf(stderr, "keepctl: cannot read %s\n", o.file.c_str());
             return 1;
         }
-        auto request = tus_request(drogon::Patch, "/uploads/" + encode(id));
-        request->addHeader("Upload-Offset", std::to_string(offset));
-        request->setContentTypeString("application/offset+octet-stream");
-        request->setBody(part);
-        auto response = client.send(request);
-        if (!response || response->statusCode() != drogon::k204NoContent) {
+        auto request = tus_request("PATCH", "/uploads/" + url_encode(id));
+        request.headers.emplace_back("Upload-Offset", std::to_string(offset));
+        request.headers.emplace_back("Content-Type", "application/offset+octet-stream");
+        request.body = part;
+        auto response = client.send(std::move(request));
+        if (!response || response->status != 204) {
             std::fprintf(stderr, "keepctl: the upload stopped at byte %llu; continue with --resume %s\n",
                          static_cast<unsigned long long>(offset), id.c_str());
             return response ? print(response) : 1;
         }
-        offset = std::stoull(response->getHeader("upload-offset"));
+        offset = std::stoull(response->header("upload-offset"));
         std::fprintf(stderr, "keepctl: %llu of %llu bytes\n", static_cast<unsigned long long>(offset),
                      static_cast<unsigned long long>(size));
     }
-    return print(client.send(drogon::Get, "/uploads/" + encode(id)));
+    return print(client.send("GET", "/uploads/" + url_encode(id)));
 }
 
 /// Runs one command with its arguments.
 int run(Client& client, const std::string& command, const std::vector<std::string>& args) {
-    using drogon::Get;
-    using drogon::Post;
     const auto arg = [&args](usize i) { return i < args.size() ? args[i] : std::string(); };
     if (command == "status") {
-        return print(client.send(Get, "/status"));
+        return print(client.send("GET", "/status"));
     }
     if (command == "assets") {
         std::string query = "?limit=100";
         for (usize i = 0; i < args.size(); ++i) {
             if (args[i] == "--after" && i + 1 < args.size()) {
-                query += "&after=" + encode(args[++i]);
+                query += "&after=" + url_encode(args[++i]);
             } else {
-                query += "&q=" + encode(args[i]);
+                query += "&q=" + url_encode(args[i]);
             }
         }
-        return print(client.send(Get, "/assets" + query));
+        return print(client.send("GET", "/assets" + query));
     }
     if ((command == "asset" || command == "file" || command == "storage") && args.size() == 1) {
-        return print(client.send(Get, "/" + command + "s/" + encode(args[0])));
+        return print(client.send("GET", "/" + command + "s/" + url_encode(args[0])));
     }
     if (command == "storages" || command == "hosts") {
-        return print(client.send(Get, "/" + command));
+        return print(client.send("GET", "/" + command));
     }
     if (command == "mounts" && args.size() == 1) {
-        return print(client.send(Get, "/hosts/" + encode(args[0]) + "/mounts"));
+        return print(client.send("GET", "/hosts/" + url_encode(args[0]) + "/mounts"));
     }
     if (command == "resolve" && args.size() >= 2) {
         json body{{"host", std::stoll(args[0])}, {"files", json::array()}};
         for (usize i = 1; i < args.size(); ++i) {
             body["files"].push_back(std::stoll(args[i]));
         }
-        return print(client.send(Post, "/resolve", body.dump()));
+        return print(client.send("POST", "/resolve", body.dump()));
     }
     if (command == "changes") {
-        return print(client.send(Get, "/changes?after=" + encode(arg(0).empty() ? "0" : arg(0))));
+        return print(client.send("GET", "/changes?after=" + url_encode(arg(0).empty() ? "0" : arg(0))));
     }
     if (command == "check-mounts") {
-        return print(client.send(Post, "/check-mounts"));
+        return print(client.send("POST", "/check-mounts"));
     }
     if (command == "jobs") {
         std::string query = "?limit=100";
         for (usize i = 0; i + 1 < args.size(); i += 2) {
-            query += "&" + args[i].substr(args[i].rfind('-') + 1) + "=" + encode(args[i + 1]);
+            query += "&" + args[i].substr(args[i].rfind('-') + 1) + "=" + url_encode(args[i + 1]);
         }
-        return print(client.send(Get, "/jobs" + query));
+        return print(client.send("GET", "/jobs" + query));
     }
     if (command == "job" && args.size() == 1) {
-        return print(client.send(Get, "/jobs/" + encode(args[0])));
+        return print(client.send("GET", "/jobs/" + url_encode(args[0])));
     }
     if ((command == "scan" || command == "hash") && !args.empty()) {
         json body{{"kind", command}, {"storage", std::stoll(args[0])}, {"options", json::object()}};
         for (usize i = 1; i < args.size(); ++i) {
             body["options"][args[i].substr(args[i].rfind('-') + 1)] = true;
         }
-        return print(client.send(Post, "/jobs", body.dump()));
+        return print(client.send("POST", "/jobs", body.dump()));
     }
     if (command == "cancel" && args.size() == 1) {
-        return print(client.send(Post, "/jobs/" + encode(args[0]) + "/cancel"));
+        return print(client.send("POST", "/jobs/" + url_encode(args[0]) + "/cancel"));
     }
     if (command == "uploads") {
-        return print(client.send(Get, std::string("/uploads") + (arg(0) == "--all" ? "?all=1" : "")));
+        return print(client.send("GET", std::string("/uploads") + (arg(0) == "--all" ? "?all=1" : "")));
     }
     if (command == "upload") {
         if (auto options = parse_upload(args)) {
@@ -366,25 +351,39 @@ int run(Client& client, const std::string& command, const std::vector<std::strin
         }
     }
     if (command == "cancel-upload" && args.size() == 1) {
-        auto response = client.send(tus_request(drogon::Delete, "/uploads/" + encode(args[0])));
-        if (response && response->statusCode() == drogon::k204NoContent) {
+        auto response = client.send(tus_request("DELETE", "/uploads/" + url_encode(args[0])));
+        if (response && response->status == 204) {
             std::printf("The upload %s is cancelled.\n", args[0].c_str());
             return 0;
         }
         return print(response);
     }
     if (command == "download" && (args.size() == 2 || (args.size() == 4 && args[2] == "--range"))) {
-        auto response = client.send(Get, "/files/" + encode(args[0]) + "/content", {}, arg(3));
-        if (!response || response->statusCode() >= 300) {
-            return print(response);
+        const std::string path = "/files/" + url_encode(args[0]) + "/content";
+        const auto file = dc::path_from_utf8(args[1]);
+        std::optional<u64> written;
+        if (args.size() == 2) {
+            written = client.download(path, file);
+            if (!written) {
+                return 1;
+            }
+        } else {
+            ApiRequest request;
+            request.path = path;
+            request.headers.emplace_back("Range", "bytes=" + args[3]);
+            const auto response = client.send(std::move(request));
+            if (!response || response->status >= 300) {
+                return print(response);
+            }
+            std::ofstream out(file, std::ios::binary);
+            out.write(response->body.data(), static_cast<std::streamsize>(response->body.size()));
+            if (!out) {
+                std::fprintf(stderr, "keepctl: cannot write %s\n", args[1].c_str());
+                return 1;
+            }
+            written = response->body.size();
         }
-        std::ofstream out(args[1], std::ios::binary);
-        out.write(response->body().data(), static_cast<std::streamsize>(response->body().size()));
-        if (!out) {
-            std::fprintf(stderr, "keepctl: cannot write %s\n", args[1].c_str());
-            return 1;
-        }
-        std::printf("%zu bytes written to %s\n", response->body().size(), args[1].c_str());
+        std::printf("%llu bytes written to %s\n", static_cast<unsigned long long>(*written), args[1].c_str());
         return 0;
     }
     std::fputs(usage, stderr);

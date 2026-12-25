@@ -3,7 +3,8 @@
 #include <deckcast/db/migrate.hpp>
 #include <deckcast/keep/tokens.hpp>
 
-#include <span>
+#include <string>
+#include <string_view>
 
 namespace dc::keep {
 
@@ -290,24 +291,63 @@ CREATE INDEX keep_upload_state ON keep_upload (upload_state, updated_ms);
 /// The description of version 2.
 constexpr std::string_view v2_text = "jobs and uploads";
 
-constexpr db::Migration sqlite_steps[] = {{1, v1_text, sqlite_v1}, {2, v2_text, sqlite_v2}};
-constexpr db::Migration mysql_steps[] = {{1, v1_text, mysql_v1}, {2, v2_text, mysql_v2}};
-constexpr db::Migration postgresql_steps[] = {{1, v1_text, postgresql_v1}, {2, v2_text, postgresql_v2}};
-constexpr db::Migration sqlserver_steps[] = {{1, v1_text, sqlserver_v1}, {2, v2_text, sqlserver_v2}};
-constexpr db::Migration firebird_steps[] = {{1, v1_text, firebird_v1}, {2, v2_text, firebird_v2}};
+// Version 3 moves the tokens to the table server_token of dc_server, so that all the servers of
+// DeckCast have the same kind of tokens. Old tokens still work, because the hashes do not change.
+
+/// The description of version 3.
+constexpr std::string_view v3_text = "tokens in the table of dc_server";
+
+/// Makes version 3. collate goes after the old hash when the back end cannot compare the columns
+/// without it.
+std::string move_tokens(std::string_view collate) {
+    std::string sql;
+    for (const Role role : {Role::reader, Role::editor, Role::admin, Role::host}) {
+        sql +=
+            "INSERT INTO server_token (service_name, token_name, token_hash, role_name, subject_id, created_ms, "
+            "last_used_ms, revoked) SELECT 'keep', name, token_hash, '" +
+            std::string(to_string(role)) +
+            "', COALESCE(host_id, 0), created_ms, last_used_ms, revoked FROM keep_token WHERE token_role = " +
+            std::to_string(static_cast<int>(role)) + ";\n";
+    }
+    // The tokens have new IDs. An upload belongs to its token.
+    sql +=
+        "UPDATE keep_upload SET token_id = (SELECT n.id FROM server_token n JOIN keep_token o ON n.token_hash = "
+        "o.token_hash" +
+        std::string(collate) +
+        " WHERE o.id = keep_upload.token_id) WHERE token_id IN (SELECT id FROM keep_token);\n"
+        "DELETE FROM keep_token;\n";
+    return sql;
+}
+
+/// The scripts of one back end.
+struct Scripts {
+    std::string_view v1;       ///< Version 1.
+    std::string_view v2;       ///< Version 2.
+    std::string_view collate;  ///< See move_tokens().
+};
+
+/// Gives the scripts of a back end.
+Scripts scripts_of(db::Backend backend) {
+    switch (backend) {
+        case db::Backend::mysql: return {mysql_v1, mysql_v2, ""};
+        case db::Backend::postgresql: return {postgresql_v1, postgresql_v2, ""};
+        case db::Backend::sqlserver: return {sqlserver_v1, sqlserver_v2, " COLLATE DATABASE_DEFAULT"};
+        case db::Backend::firebird: return {firebird_v1, firebird_v2, ""};
+        case db::Backend::sqlite: break;
+    }
+    return {sqlite_v1, sqlite_v2, ""};
+}
 
 }  // namespace
 
-/// Runs the migrations of the back end.
+/// Makes the table of the tokens first, because version 3 of Keep writes to it.
 Result<void> install_keep_schema(db::Connection& connection) {
-    std::span<const db::Migration> steps = sqlite_steps;
-    switch (connection.backend()) {
-        case db::Backend::mysql: steps = mysql_steps; break;
-        case db::Backend::postgresql: steps = postgresql_steps; break;
-        case db::Backend::sqlserver: steps = sqlserver_steps; break;
-        case db::Backend::firebird: steps = firebird_steps; break;
-        case db::Backend::sqlite: break;
+    if (auto server = server::install_server_schema(connection); !server) {
+        return server;
     }
+    const Scripts scripts = scripts_of(connection.backend());
+    const std::string v3 = move_tokens(scripts.collate);
+    const db::Migration steps[] = {{1, v1_text, scripts.v1}, {2, v2_text, scripts.v2}, {3, v3_text, v3}};
     auto migrated = db::migrate(connection, keep_module, steps);
     if (!migrated) {
         return migrated.error();

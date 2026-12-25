@@ -46,18 +46,26 @@ public:
         EXPECT_TRUE(store.prepare_root(storage_, root_).ok());
         // A new mount has the state "unknown" until a check finds the marker.
         EXPECT_TRUE(store.check_mounts(host_).ok());
-        for (Role role : {Role::reader, Role::editor, Role::admin}) {
-            tokens_[static_cast<int>(role)] = create_token(store.connection(), to_string(role), role).value();
+        for (Role role : {Role::reader, Role::editor, Role::admin, Role::host}) {
+            tokens_[static_cast<int>(role)] = create_token(store.connection(), to_string(role), role, host_).value();
         }
         service_ = std::make_unique<Service>(*pool_, host_, host_uuid_);
         pool_->mounts_changed();
     }
 
-    /// Gives the caller of a role, as authenticate() gives it.
-    [[nodiscard]] Caller caller(Role role) {
-        auto result = service_->authenticate("Bearer " + tokens_[static_cast<int>(role)]);
-        EXPECT_TRUE(std::holds_alternative<Caller>(result));
-        return std::holds_alternative<Caller>(result) ? std::get<Caller>(result) : Caller{};
+    /// Gives the caller of a role, as the sign-in gives it.
+    [[nodiscard]] Caller caller(Role role) const {
+        return Caller{static_cast<s64>(role), to_string(role), to_string(role), host_};
+    }
+
+    /// Makes the library an ingest storage, so that uploads can go to it.
+    void permit_uploads() {
+        auto lease = pool_->acquire();
+        auto& store = *lease.value();
+        auto storage = store.find_storage(storage_).value().value();
+        storage.purposes |= assets::purpose_ingest;
+        EXPECT_TRUE(store.update_storage(storage).ok());
+        pool_->mounts_changed();
     }
 
     /// Adds an asset with one file, writes the file in the library and adds its replica. Gives the file.

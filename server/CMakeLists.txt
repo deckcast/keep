@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# keepd: the Keep server. It connects the handlers of keep_server to Drogon.
+# keepd: the Keep server. It gives the routes of keep_server to the web server of dc_server.
 
-add_executable(keepd
-  src/http.cpp
-  src/main.cpp)
-target_link_libraries(keepd PRIVATE deckcast::keep_server Drogon::Drogon)
+add_executable(keepd src/main.cpp)
+target_link_libraries(keepd PRIVATE deckcast::keep_server)
 dc_set_warnings(keepd)
 # The About data for --version and --licenses. See external/core/docs/about.md.
 dc_add_about(keepd
@@ -19,16 +17,12 @@ dc_add_about(keepd
 dc_add_app_icon(keepd PRODUCT keep CONSOLE)
 install(TARGETS keepd RUNTIME DESTINATION bin)
 
-# The tests of the routes. They start Drogon on a free port of this computer.
+# The tests of the routes. They start the web server on a free port of this computer.
 if(KEEP_BUILD_TESTS)
-  add_executable(keepd_tests
-    src/http.cpp
-    tests/http_test.cpp)
-  target_include_directories(keepd_tests PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${PROJECT_SOURCE_DIR}/libs/keep_server/tests)
+  add_executable(keepd_tests tests/http_test.cpp)
+  target_include_directories(keepd_tests PRIVATE ${PROJECT_SOURCE_DIR}/libs/keep_server/tests)
   target_link_libraries(keepd_tests PRIVATE
-    deckcast::keep_server keep_test_support Drogon::Drogon GTest::gtest_main)
+    deckcast::keep_server keep_test_support GTest::gtest_main)
   dc_set_warnings(keepd_tests)
   gtest_discover_tests(keepd_tests PROPERTIES LABELS unit)
 endif()

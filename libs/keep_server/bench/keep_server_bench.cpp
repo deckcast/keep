@@ -2,8 +2,9 @@
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/base/types.hpp>
 #include <deckcast/keep/jobs.hpp>
-#include <deckcast/keep/service.hpp>
+#include <deckcast/keep/routes.hpp>
 #include <deckcast/keep/uploads.hpp>
+#include <deckcast/server/local_server.hpp>
 
 #include <benchmark/benchmark.h>
 
@@ -34,23 +35,26 @@ dc::keep::test::KeepHost& library() {
     return *keep;
 }
 
-/// Checks a token, as each request does.
-void BM_Authenticate(benchmark::State& state) {
+/// Checks a token and finds the route, as each request does.
+void BM_SignIn(benchmark::State& state) {
     auto& keep = library();
-    const std::string header = "Bearer " + keep.tokens_[static_cast<int>(Role::reader)];
+    dc::server::LocalServer server(dc::keep::make_api(*keep.service_, *keep.pool_));
+    (void)server.start();
+    dc::server::HttpRequest request;
+    request.path = "/api/v1/hosts";
+    request.headers = {{"authorization", "Bearer " + keep.tokens_[static_cast<int>(Role::reader)]}};
     for (auto _ : state) {
-        benchmark::DoNotOptimize(keep.service_->authenticate(header));
+        benchmark::DoNotOptimize(server.send(request));
     }
 }
-BENCHMARK(BM_Authenticate);
+BENCHMARK(BM_SignIn)->Unit(benchmark::kMicrosecond);
 
 /// One page of 100 assets that match a text, as JSON.
 void BM_ListAssets(benchmark::State& state) {
     auto& keep = library();
-    const auto caller = keep.caller(Role::reader);
     const Params params{{"q", "track 1"}, {"limit", "100"}};
     for (auto _ : state) {
-        benchmark::DoNotOptimize(keep.service_->list_assets(caller, params));
+        benchmark::DoNotOptimize(keep.service_->list_assets(params));
     }
 }
 BENCHMARK(BM_ListAssets)->Unit(benchmark::kMicrosecond);
@@ -58,14 +62,13 @@ BENCHMARK(BM_ListAssets)->Unit(benchmark::kMicrosecond);
 /// POST /resolve of a number of files for the Keep host.
 void BM_Resolve(benchmark::State& state) {
     auto& keep = library();
-    const auto caller = keep.caller(Role::reader);
     nlohmann::json body{{"host", keep.host_}, {"files", nlohmann::json::array()}};
     for (int i = 1; i <= state.range(0); ++i) {
         body["files"].push_back(i);
     }
     const std::string text = body.dump();
     for (auto _ : state) {
-        benchmark::DoNotOptimize(keep.service_->resolve(caller, text));
+        benchmark::DoNotOptimize(keep.service_->resolve(text));
     }
     state.SetItemsProcessed(state.iterations() * state.range(0));
 }
@@ -74,9 +77,8 @@ BENCHMARK(BM_Resolve)->Arg(1)->Arg(100)->Arg(1000)->Unit(benchmark::kMicrosecond
 /// Plans a ranged download: resolve with an existence check, and the size of the file.
 void BM_PlanDownload(benchmark::State& state) {
     auto& keep = library();
-    const auto caller = keep.caller(Role::reader);
     for (auto _ : state) {
-        benchmark::DoNotOptimize(keep.service_->download(caller, 1, "bytes=0-0"));
+        benchmark::DoNotOptimize(keep.service_->download(1, "bytes=0-0"));
     }
 }
 BENCHMARK(BM_PlanDownload)->Unit(benchmark::kMicrosecond);
@@ -85,14 +87,7 @@ BENCHMARK(BM_PlanDownload)->Unit(benchmark::kMicrosecond);
 /// the part size in bytes. A new upload starts when the current one is full.
 void BM_UploadAppend(benchmark::State& state) {
     dc::keep::test::KeepHost keep;
-    {
-        auto lease = keep.pool_->acquire();
-        auto& store = *lease.value();
-        auto storage = store.find_storage(keep.storage_).value().value();
-        storage.purposes |= dc::assets::purpose_ingest;
-        (void)store.update_storage(storage);
-    }
-    keep.pool_->mounts_changed();
+    keep.permit_uploads();
     dc::keep::Uploads uploads(*keep.pool_, keep.host_);
     const auto part = static_cast<u64>(state.range(0));
     const u64 length = part * 1024 + 1;  // The last byte is never sent, so no upload finishes.

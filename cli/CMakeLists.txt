@@ -2,7 +2,7 @@
 # keepctl: the command-line client of Keep.
 
 add_executable(keepctl src/main.cpp)
-target_link_libraries(keepctl PRIVATE deckcast::keep_api Drogon::Drogon)
+target_link_libraries(keepctl PRIVATE deckcast::keep_api deckcast::client)
 dc_set_warnings(keepctl)
 # The About data for --version and --licenses. See external/core/docs/about.md.
 dc_add_about(keepctl

@@ -5,10 +5,12 @@
 ## 1 Build
 
 1. Get the submodule: `git submodule update --init --recursive`.
-2. Configure with a preset. With vcpkg: `cmake --preset linux-gcc`. Without vcpkg, install Drogon (`libdrogon-dev` on Debian and Ubuntu) and use `cmake --preset dev`.
+2. Configure with a preset. With vcpkg: `cmake --preset linux-gcc`. Without vcpkg, install Drogon and libcurl (`libdrogon-dev` and `libcurl4-openssl-dev` on Debian and Ubuntu) and use `cmake --preset dev`.
 3. Build: `cmake --build --preset linux-gcc`.
 
 The build makes `server/keepd` and `cli/keepctl`. Set `KEEP_BUILD_SERVER=OFF` to build only the libraries and their tests, without Drogon.
+
+The Drogon package of Debian and Ubuntu has no TLS. Use vcpkg for a `keepd` with TLS.
 
 ## 2 Settings
 
@@ -37,6 +39,7 @@ The build makes `server/keepd` and `cli/keepctl`. Set `KEEP_BUILD_SERVER=OFF` to
 | `database` | none | The database profile file of core (`dc_db`). Without it, `keepd` uses the default profile search of core. |
 | `workers` | `8` | The number of database connections and worker threads. |
 | `io_threads` | `0` | The number of HTTP threads. `0` gives one thread for each CPU. |
+| `max_waiting` | `1024` | The most requests that wait for a worker. More requests get the status 503. |
 | `host_name` | the computer name | The name of the Keep host in the database. |
 | `check_mounts_seconds` | `60` | The time between two mount checks: 5 to 86400. |
 | `max_body_bytes` | `1048576` | The largest JSON request body. |
@@ -83,7 +86,7 @@ keepd --config /etc/deckcast/keepd.json
 At the start, `keepd`:
 
 1. Reads and checks the settings.
-2. Opens the database and installs or updates the schema of the modules `assets` and `keep`.
+2. Opens the database and installs or updates the schema of the modules `assets`, `server` and `keep`. The first start after an update moves the tokens of Keep to the table that all the DeckCast servers share. The tokens do not change.
 3. Adds or updates its host.
 4. Listens on the address and the port.
 5. Checks its mounts, then checks them again each `check_mounts_seconds`.

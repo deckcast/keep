@@ -2,92 +2,48 @@
 // Copyright (C) 2026 The DeckCast authors
 #include <deckcast/keep/pool.hpp>
 
-#include <deckcast/base/types.hpp>
-
 #include <utility>
 
 namespace dc::keep {
 
-/// Keeps the store and the generation that the caller read.
-StorePool::Lease::Lease(StorePool* pool, std::unique_ptr<assets::AssetStore> store, u64 generation) noexcept
-    : pool_(pool), store_(std::move(store)), generation_(generation) {}
-
-/// Takes the store of the other lease, which then gives nothing back.
-StorePool::Lease::Lease(Lease&& other) noexcept
-    : pool_(other.pool_), store_(std::move(other.store_)), generation_(other.generation_) {
-    other.pool_ = nullptr;
-}
-
-/// Gives the store back when the lease still has one.
-StorePool::Lease::~Lease() {
-    if (pool_ != nullptr && store_) {
-        pool_->give_back(std::move(store_), generation_);
-    }
-}
-
-/// Opens the first store, then makes the pool.
+/// Gives the shared pool a function that opens a store and remembers the mount generation.
 Result<std::unique_ptr<StorePool>> StorePool::create(Factory factory, usize max_stores) {
-    if (!factory || max_stores == 0) {
-        return Error{ErrorCode::invalid_argument, "The store pool needs a factory and at least one store."};
+    if (!factory) {
+        return Error{ErrorCode::invalid_argument, "The store pool needs a factory."};
     }
-    auto first = factory();
-    if (!first) {
-        return first.error();
+    std::unique_ptr<StorePool> stores(new StorePool());
+    ObjectPool<Entry>::Options options;
+    options.open = [factory = std::move(factory),
+                    &generation = stores->generation_]() -> Result<std::unique_ptr<Entry>> {
+        // Read the generation first: a change during the open makes the store read the mounts again.
+        const u64 now = generation;
+        auto store = factory();
+        if (!store) {
+            return store.error();
+        }
+        return std::make_unique<Entry>(Entry{std::move(store).value(), now});
+    };
+    options.busy_message = "All database connections of Keep are busy.";
+    auto pool = ObjectPool<Entry>::create(std::move(options), max_stores);
+    if (!pool) {
+        return pool.error();
     }
-    return std::unique_ptr<StorePool>(new StorePool(std::move(factory), max_stores, std::move(first).value()));
+    stores->pool_ = std::move(pool).value();
+    return stores;
 }
 
-/// Puts the first store in the idle list.
-StorePool::StorePool(Factory factory, usize max_stores, std::unique_ptr<assets::AssetStore> first)
-    : factory_(std::move(factory)), max_(max_stores), open_(1) {
-    idle_.push_back(Idle{std::move(first), 0});
-}
-
-/// Takes an idle store, or opens one outside the lock, or waits until a store comes back.
+/// Renews the mounts of a store that has an old generation.
 Result<StorePool::Lease> StorePool::acquire(std::chrono::milliseconds timeout) {
-    std::unique_lock lock(mutex_);
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (true) {
-        if (!idle_.empty()) {
-            Idle idle = std::move(idle_.back());
-            idle_.pop_back();
-            const u64 now = generation_;
-            lock.unlock();
-            if (idle.generation != now) {
-                idle.store->reload_mounts();
-            }
-            return Lease(this, std::move(idle.store), now);
-        }
-        if (open_ < max_) {
-            ++open_;
-            const u64 now = generation_;
-            lock.unlock();
-            auto store = factory_();
-            if (!store) {
-                const std::lock_guard again(mutex_);
-                --open_;
-                available_.notify_one();
-                return store.error();
-            }
-            return Lease(this, std::move(store).value(), now);
-        }
-        if (available_.wait_until(lock, deadline) == std::cv_status::timeout && idle_.empty() && open_ >= max_) {
-            return Error{ErrorCode::conflict, "All database connections of Keep are busy."};
-        }
+    auto entry = pool_->acquire(timeout);
+    if (!entry) {
+        return entry.error();
     }
-}
-
-/// Increases the generation. Each store reads the mounts again on its next lease.
-void StorePool::mounts_changed() noexcept {
-    const std::lock_guard lock(mutex_);
-    ++generation_;
-}
-
-/// Puts the store in the idle list and wakes one waiting thread.
-void StorePool::give_back(std::unique_ptr<assets::AssetStore> store, u64 generation) noexcept {
-    const std::lock_guard lock(mutex_);
-    idle_.push_back(Idle{std::move(store), generation});
-    available_.notify_one();
+    Entry& e = *entry.value();
+    if (const u64 now = generation_; e.generation != now) {
+        e.store->reload_mounts();
+        e.generation = now;
+    }
+    return Lease(std::move(entry).value());
 }
 
 }  // namespace dc::keep

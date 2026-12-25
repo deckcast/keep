@@ -3,25 +3,30 @@
 #pragma once
 
 /// @file
-/// A pool of asset stores, one connection each, for the worker threads of keepd. An AssetStore is
-/// for one thread at a time: a thread takes a Lease, uses the store and destroys the lease.
+/// A pool of asset stores for the worker threads of keepd.
 
 #include <deckcast/assets/store.hpp>
+#include <deckcast/base/object_pool.hpp>
 #include <deckcast/base/result.hpp>
 #include <deckcast/base/types.hpp>
 
+#include <atomic>
 #include <chrono>
-#include <condition_variable>
-#include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
-#include <vector>
+#include <utility>
 
 namespace dc::keep {
 
-/// A pool of AssetStore objects. Safe to use from many threads.
+/// Lends asset stores to threads. Each store has its own database connection and its own cache of
+/// the mounts, which the pool renews after a change.
 class StorePool {
+    /// A store and the mount generation that it has read.
+    struct Entry {
+        std::unique_ptr<assets::AssetStore> store;  ///< The store.
+        u64 generation{0};                          ///< The generation of its mounts.
+    };
+
 public:
     /// Opens one store. The pool calls it for each new store.
     using Factory = std::function<Result<std::unique_ptr<assets::AssetStore>>()>;
@@ -29,31 +34,19 @@ public:
     /// A store that a thread uses. Destroy it to give the store back.
     class Lease {
     public:
-        /// Gives the store back to the pool.
-        ~Lease();
-
-        /// Moves the lease.
-        Lease(Lease&& other) noexcept;
-
-        Lease(const Lease&) = delete;
-        Lease& operator=(const Lease&) = delete;
-        Lease& operator=(Lease&&) = delete;
+        /// Gives the store.
+        [[nodiscard]] assets::AssetStore& operator*() const noexcept { return *entry_->store; }
 
         /// Gives the store.
-        [[nodiscard]] assets::AssetStore& operator*() const noexcept { return *store_; }
-
-        /// Gives the store.
-        [[nodiscard]] assets::AssetStore* operator->() const noexcept { return store_.get(); }
+        [[nodiscard]] assets::AssetStore* operator->() const noexcept { return entry_->store.get(); }
 
     private:
         friend class StorePool;
 
-        /// Takes a store from the pool.
-        Lease(StorePool* pool, std::unique_ptr<assets::AssetStore> store, u64 generation) noexcept;
+        /// Keeps the lease of the entry.
+        explicit Lease(ObjectPool<Entry>::Lease entry) noexcept : entry_(std::move(entry)) {}
 
-        StorePool* pool_;
-        std::unique_ptr<assets::AssetStore> store_;
-        u64 generation_;
+        ObjectPool<Entry>::Lease entry_;
     };
 
     /// Makes a pool and opens the first store, so that a bad configuration fails at once.
@@ -65,31 +58,17 @@ public:
 
     /// Tells all stores to read the mounts and storages again before their next resolve. Call it
     /// after a mount check or a change of a mount or a storage.
-    void mounts_changed() noexcept;
+    void mounts_changed() noexcept { ++generation_; }
 
     /// Gives the maximum number of stores.
-    [[nodiscard]] usize max_stores() const noexcept { return max_; }
+    [[nodiscard]] usize max_stores() const noexcept { return pool_->max(); }
 
 private:
-    /// Keeps the factory and the first store.
-    StorePool(Factory factory, usize max_stores, std::unique_ptr<assets::AssetStore> first);
+    /// Makes an empty pool. Use create().
+    StorePool() = default;
 
-    /// Takes a store back from a lease.
-    void give_back(std::unique_ptr<assets::AssetStore> store, u64 generation) noexcept;
-
-    /// An idle store and the mount generation that it has read.
-    struct Idle {
-        std::unique_ptr<assets::AssetStore> store;  ///< The store.
-        u64 generation{0};                          ///< The generation when it was last used.
-    };
-
-    Factory factory_;
-    usize max_;
-    std::mutex mutex_;
-    std::condition_variable available_;
-    std::vector<Idle> idle_;
-    usize open_{0};
-    u64 generation_{0};
+    std::atomic<u64> generation_{0};
+    std::unique_ptr<ObjectPool<Entry>> pool_;
 };
 
 }  // namespace dc::keep

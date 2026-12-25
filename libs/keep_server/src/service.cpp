@@ -3,11 +3,11 @@
 #include <deckcast/assets/paths.hpp>
 #include <deckcast/base/path.hpp>
 #include <deckcast/base/types.hpp>
+#include <deckcast/client/api_error.hpp>
 #include <deckcast/db/changes.hpp>
 #include <deckcast/keep/jobs.hpp>
 #include <deckcast/keep/runner.hpp>
 #include <deckcast/keep/service.hpp>
-#include <deckcast/keep/tokens.hpp>
 #include <deckcast/keep/uploads.hpp>
 
 #include <algorithm>
@@ -24,12 +24,18 @@ using json = nlohmann::json;
 
 /// Gives a reply with the status of the error code and the error body.
 Reply fail(const Error& error) {
-    return Reply{http_status(error.code), error_json(error)};
+    return Reply{client::http_status(error.code),
+                 json{{"code", client::api_code(error.code)}, {"message", error.message}}};
 }
 
 /// Gives a reply with a status and an error body with a code name of Keep.
 Reply fail(int status, std::string_view code, std::string_view message) {
     return Reply{status, json{{"code", code}, {"message", message}}};
+}
+
+/// Tells if the caller can use the uploads of all the tokens.
+bool is_admin(const Caller& caller) {
+    return caller.role == to_string(Role::admin);
 }
 
 /// Reads a whole decimal integer. Gives no value for a bad text.
@@ -99,44 +105,13 @@ Result<json> file_json(assets::AssetStore& store, const assets::AssetFile& file)
 Service::Service(StorePool& pool, assets::HostId self, std::string host_uuid)
     : pool_(pool), self_(self), host_uuid_(std::move(host_uuid)) {}
 
-/// Takes the token after "Bearer " and checks it in the database.
-std::variant<Caller, Reply> Service::authenticate(std::string_view authorization) {
-    constexpr std::string_view scheme = "Bearer ";
-    if (!authorization.starts_with(scheme)) {
-        return fail(401, "unauthorized", "Send a token in the header \"Authorization: Bearer keep_...\".");
-    }
-    auto lease = pool_.acquire();
-    if (!lease) {
-        return fail(lease.error());
-    }
-    auto token = check_token(lease.value()->connection(), authorization.substr(scheme.size()));
-    if (!token) {
-        if (token.error().code == ErrorCode::not_found) {
-            return fail(401, "unauthorized", token.error().message);
-        }
-        return fail(token.error());
-    }
-    return Caller{token.value().id, token.value().name, token.value().role, token.value().host};
-}
-
-/// Compares the roles.
-std::optional<Reply> Service::require(const Caller& caller, Role need) {
-    if (permits(caller.role, need)) {
-        return std::nullopt;
-    }
-    return fail(403, "forbidden", "The token has the role \"" + std::string(to_string(caller.role)) + "\".");
-}
-
 /// Gives the version and the identity of the host.
 Reply Service::status() const {
     return Reply{200, json{{"service", "keep"}, {"api", api_version}, {"host", self_}, {"host_uuid", host_uuid_}}};
 }
 
 /// Reads the filters, runs find_assets() and gives the next "after" value.
-Reply Service::list_assets(const Caller& caller, const Params& params) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::list_assets(const Params& params) {
     assets::AssetQuery query;
     if (auto it = params.find("q"); it != params.end()) {
         query.text = it->second;
@@ -190,10 +165,7 @@ Reply Service::list_assets(const Caller& caller, const Params& params) {
 }
 
 /// Reads the asset, its files and the replicas of each file.
-Reply Service::get_asset(const Caller& caller, assets::AssetId id) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::get_asset(assets::AssetId id) {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -223,10 +195,7 @@ Reply Service::get_asset(const Caller& caller, assets::AssetId id) {
 }
 
 /// Reads the file and its replicas.
-Reply Service::get_file(const Caller& caller, assets::FileId id) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::get_file(assets::FileId id) {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -246,10 +215,7 @@ Reply Service::get_file(const Caller& caller, assets::FileId id) {
 }
 
 /// Reads all storages and counts their replicas.
-Reply Service::list_storages(const Caller& caller) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::list_storages() {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -272,10 +238,7 @@ Reply Service::list_storages(const Caller& caller) {
 }
 
 /// Reads one storage and its mounts on all hosts.
-Reply Service::get_storage(const Caller& caller, assets::StorageId id) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::get_storage(assets::StorageId id) {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -300,10 +263,7 @@ Reply Service::get_storage(const Caller& caller, assets::StorageId id) {
 }
 
 /// Reads the storage from the body and adds it.
-Reply Service::add_storage(const Caller& caller, std::string_view body) {
-    if (auto denied = require(caller, Role::admin)) {
-        return *denied;
-    }
+Reply Service::add_storage(std::string_view body) {
     auto j = parse_body(body);
     if (!j) {
         return fail(j.error());
@@ -329,10 +289,7 @@ Reply Service::add_storage(const Caller& caller, std::string_view body) {
 }
 
 /// Reads the storage, applies the keys of the body and writes it.
-Reply Service::update_storage(const Caller& caller, assets::StorageId id, std::string_view body) {
-    if (auto denied = require(caller, Role::admin)) {
-        return *denied;
-    }
+Reply Service::update_storage(assets::StorageId id, std::string_view body) {
     auto j = parse_body(body);
     if (!j) {
         return fail(j.error());
@@ -360,10 +317,7 @@ Reply Service::update_storage(const Caller& caller, assets::StorageId id, std::s
 }
 
 /// Finds the mount of the Keep host and writes the marker there.
-Reply Service::prepare_storage(const Caller& caller, assets::StorageId id) {
-    if (auto denied = require(caller, Role::admin)) {
-        return *denied;
-    }
+Reply Service::prepare_storage(assets::StorageId id) {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -384,10 +338,7 @@ Reply Service::prepare_storage(const Caller& caller, assets::StorageId id) {
 }
 
 /// Reads all hosts.
-Reply Service::list_hosts(const Caller& caller) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::list_hosts() {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -404,10 +355,7 @@ Reply Service::list_hosts(const Caller& caller) {
 }
 
 /// Reads the mounts of a host.
-Reply Service::host_mounts(const Caller& caller, assets::HostId host) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::host_mounts(assets::HostId host) {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -425,11 +373,8 @@ Reply Service::host_mounts(const Caller& caller, assets::HostId host) {
 
 /// An admin sets any mount. A host token sets the mounts of its own host only.
 Reply Service::set_mount(const Caller& caller, assets::HostId host, assets::StorageId storage, std::string_view body) {
-    const bool own_host = caller.role == Role::host && caller.host && *caller.host == host;
-    if (!own_host) {
-        if (auto denied = require(caller, Role::admin)) {
-            return *denied;
-        }
+    if (caller.role == to_string(Role::host) && caller.subject != host) {
+        return fail(403, "forbidden", "A host token sets only the mounts of its own host.");
     }
     auto j = parse_body(body);
     if (!j) {
@@ -452,10 +397,7 @@ Reply Service::set_mount(const Caller& caller, assets::HostId host, assets::Stor
 
 /// Reads the host and the file IDs, then resolves them all with resolve_many(). For a file that
 /// the host cannot read, gives the storages that have a copy.
-Reply Service::resolve(const Caller& caller, std::string_view body) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::resolve(std::string_view body) {
     auto j = parse_body(body);
     if (!j) {
         return fail(j.error());
@@ -509,10 +451,7 @@ Reply Service::resolve(const Caller& caller, std::string_view body) {
 }
 
 /// Reads the change log after the ID and keeps the changes of the module "assets".
-Reply Service::changes(const Caller& caller, const Params& params) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::changes(const Params& params) {
     auto after = int_param(params, "after", 0);
     if (!after) {
         return fail(after.error());
@@ -544,10 +483,7 @@ Reply Service::changes(const Caller& caller, const Params& params) {
 
 /// Resolves the file for the Keep host with a check that it exists, then reads its size and the
 /// range.
-std::variant<Download, Reply> Service::download(const Caller& caller, assets::FileId id, std::string_view range) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+std::variant<Download, Reply> Service::download(assets::FileId id, std::string_view range) {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -624,10 +560,7 @@ void Service::attach(JobRunner* runner, Uploads* uploads) noexcept {
 }
 
 /// Reads the filters and runs list_jobs().
-Reply Service::list_jobs(const Caller& caller, const Params& params) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::list_jobs(const Params& params) {
     JobQuery query;
     if (auto it = params.find("state"); it != params.end() && !it->second.empty()) {
         auto state = parse_job_state(it->second);
@@ -676,10 +609,7 @@ Reply Service::list_jobs(const Caller& caller, const Params& params) {
 }
 
 /// Finds one job.
-Reply Service::get_job(const Caller& caller, s64 id) {
-    if (auto denied = require(caller, Role::reader)) {
-        return *denied;
-    }
+Reply Service::get_job(s64 id) {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -696,9 +626,6 @@ Reply Service::get_job(const Caller& caller, s64 id) {
 
 /// Checks the body and the storage, adds the job and wakes the runner.
 Reply Service::add_job(const Caller& caller, std::string_view body) {
-    if (auto denied = require(caller, Role::admin)) {
-        return *denied;
-    }
     auto j = parse_body(body);
     if (!j) {
         return fail(j.error());
@@ -744,10 +671,7 @@ Reply Service::add_job(const Caller& caller, std::string_view body) {
 }
 
 /// Sets the cancel flag in the table, and tells the runner of this process.
-Reply Service::cancel_job(const Caller& caller, s64 id) {
-    if (auto denied = require(caller, Role::admin)) {
-        return *denied;
-    }
+Reply Service::cancel_job(s64 id) {
     auto lease = pool_.acquire();
     if (!lease) {
         return fail(lease.error());
@@ -768,9 +692,6 @@ Reply Service::cancel_job(const Caller& caller, s64 id) {
 
 /// Reads the length and the metadata, and makes the upload.
 Reply Service::create_upload(const Caller& caller, std::string_view length, std::string_view metadata) {
-    if (auto denied = require(caller, Role::editor)) {
-        return *denied;
-    }
     if (uploads_ == nullptr) {
         return fail(501, "unsupported", "This server does not take uploads.");
     }
@@ -788,7 +709,7 @@ Reply Service::create_upload(const Caller& caller, std::string_view length, std:
     if (!parsed) {
         return fail(parsed.error());
     }
-    auto upload = uploads_->create(caller.token, static_cast<u64>(*size), parsed.value());
+    auto upload = uploads_->create(caller.id, static_cast<u64>(*size), parsed.value());
     if (!upload) {
         return fail(upload.error());
     }
@@ -797,13 +718,10 @@ Reply Service::create_upload(const Caller& caller, std::string_view length, std:
 
 /// Finds the upload of the caller. An admin sees all uploads.
 Reply Service::get_upload(const Caller& caller, std::string_view uuid) {
-    if (auto denied = require(caller, Role::editor)) {
-        return *denied;
-    }
     if (uploads_ == nullptr) {
         return fail(501, "unsupported", "This server does not take uploads.");
     }
-    auto upload = uploads_->find(uuid, caller.token, permits(caller.role, Role::admin));
+    auto upload = uploads_->find(uuid, caller.id, is_admin(caller));
     if (!upload) {
         return fail(upload.error());
     }
@@ -812,19 +730,16 @@ Reply Service::get_upload(const Caller& caller, std::string_view uuid) {
 
 /// Lists the uploads of the caller, or all uploads for an admin with all=1.
 Reply Service::list_uploads(const Caller& caller, const Params& params) {
-    if (auto denied = require(caller, Role::editor)) {
-        return *denied;
-    }
     if (uploads_ == nullptr) {
         return fail(501, "unsupported", "This server does not take uploads.");
     }
     const auto all_param = params.find("all");
-    const bool all = all_param != params.end() && all_param->second == "1" && permits(caller.role, Role::admin);
+    const bool all = all_param != params.end() && all_param->second == "1" && is_admin(caller);
     auto limit = int_param(params, "limit", 100);
     if (!limit) {
         return fail(limit.error());
     }
-    auto uploads = uploads_->list(caller.token, all, static_cast<int>(std::clamp<s64>(limit.value(), 0, 1000)));
+    auto uploads = uploads_->list(caller.id, all, static_cast<int>(std::clamp<s64>(limit.value(), 0, 1000)));
     if (!uploads) {
         return fail(uploads.error());
     }
@@ -838,9 +753,6 @@ Reply Service::list_uploads(const Caller& caller, const Params& params) {
 /// Checks the content type and the offset, and adds the part.
 Reply Service::patch_upload(const Caller& caller, std::string_view uuid, std::string_view offset,
                             std::string_view content_type, std::span<const std::byte> data) {
-    if (auto denied = require(caller, Role::editor)) {
-        return *denied;
-    }
     if (uploads_ == nullptr) {
         return fail(501, "unsupported", "This server does not take uploads.");
     }
@@ -851,7 +763,7 @@ Reply Service::patch_upload(const Caller& caller, std::string_view uuid, std::st
     if (!at || *at < 0) {
         return fail(400, "invalid_argument", "Upload-Offset must be a byte offset.");
     }
-    auto upload = uploads_->append(uuid, caller.token, permits(caller.role, Role::admin), static_cast<u64>(*at), data);
+    auto upload = uploads_->append(uuid, caller.id, is_admin(caller), static_cast<u64>(*at), data);
     if (!upload) {
         return fail(upload.error());
     }
@@ -860,13 +772,10 @@ Reply Service::patch_upload(const Caller& caller, std::string_view uuid, std::st
 
 /// Ends the upload.
 Reply Service::delete_upload(const Caller& caller, std::string_view uuid) {
-    if (auto denied = require(caller, Role::editor)) {
-        return *denied;
-    }
     if (uploads_ == nullptr) {
         return fail(501, "unsupported", "This server does not take uploads.");
     }
-    if (auto ended = uploads_->terminate(uuid, caller.token, permits(caller.role, Role::admin)); !ended) {
+    if (auto ended = uploads_->terminate(uuid, caller.id, is_admin(caller)); !ended) {
         return fail(ended.error());
     }
     return Reply{204, json::object()};

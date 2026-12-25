@@ -8,17 +8,18 @@
 #include <deckcast/assets/store.hpp>
 #include <deckcast/base/about.hpp>
 #include <deckcast/base/folders.hpp>
+#include <deckcast/base/log.hpp>
 #include <deckcast/base/path.hpp>
 #include <deckcast/base/types.hpp>
 #include <deckcast/db/profile.hpp>
 #include <deckcast/keep/pool.hpp>
+#include <deckcast/keep/routes.hpp>
 #include <deckcast/keep/runner.hpp>
 #include <deckcast/keep/service.hpp>
 #include <deckcast/keep/settings.hpp>
 #include <deckcast/keep/tokens.hpp>
 #include <deckcast/keep/uploads.hpp>
-
-#include <drogon/drogon.h>
+#include <deckcast/server/server.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -29,9 +30,6 @@
 #include <string_view>
 #include <vector>
 
-#include "http.hpp"
-
-using dc::f64;
 using dc::s64;
 using dc::usize;
 
@@ -141,13 +139,35 @@ int fail(std::string_view what, const Error& error) {
     return 1;
 }
 
+/// Answers requests until a signal ends the program, and does the regular work: the mount checks, the schedule of the
+/// scans and hash jobs, and the expiry of old uploads.
+void serve(server::HttpServer& http, keep::Service& service, keep::JobRunner& runner, keep::Uploads& uploads,
+           std::chrono::seconds check_mounts_every) {
+    using Clock = std::chrono::steady_clock;
+    constexpr std::chrono::seconds schedule_every{60};
+    auto next_check = Clock::now();  // The first mount check runs at once.
+    auto next_schedule = next_check + schedule_every;
+    do {
+        const auto now = Clock::now();
+        if (now >= next_check) {
+            (void)service.check_mounts();
+            next_check = now + check_mounts_every;
+        }
+        if (now >= next_schedule) {
+            (void)runner.schedule(now_ms());
+            (void)uploads.expire(now_ms());
+            next_schedule = now + schedule_every;
+        }
+    } while (http.wait_for(std::chrono::seconds(1)));
+}
+
 /// Starts keepd: settings, database, host identity, then the HTTP server.
 int run(const Options& options) {
     auto settings = read_settings(options);
     if (!settings) {
         return fail("settings", settings.error());
     }
-    if (auto checked = keep::check_settings(settings.value()); !checked) {
+    if (auto checked = server::check_settings(settings.value()); !checked) {
         return fail("settings", checked.error());
     }
     auto config = database_config(settings.value());
@@ -211,38 +231,30 @@ int run(const Options& options) {
     if (auto started = runner.start(); !started) {
         return fail("jobs", started.error());
     }
-    trantor::ConcurrentTaskQueue workers(s.workers, "keep-workers");
-    keep::server::register_routes(service, workers, s.max_body_bytes, s.upload_max_bytes);
 
-    auto& app = drogon::app();
-    const bool tls = !s.tls_cert.empty();
-    app.addListener(s.listen, s.port, tls, path_to_utf8(s.tls_cert), path_to_utf8(s.tls_key));
-    app.setThreadNum(s.io_threads);
-    // The largest body is a part of an upload. register_routes() limits the JSON bodies.
-    app.setClientMaxBodySize(static_cast<usize>((std::max)(s.max_body_bytes, s.upload_chunk_bytes)));
-    // Bodies over 1 MiB go to a temporary file, not to memory.
-    app.setClientMaxMemoryBodySize(usize{1} << 20);
-    app.setServerHeaderField("keepd");
-    // The first mount check runs when the event loop starts; then each check_mounts_seconds.
-    app.getLoop()->queueInLoop(
-        [&service, &workers] { workers.runTaskInQueue([&service] { (void)service.check_mounts(); }); });
-    app.getLoop()->runEvery(static_cast<f64>(s.check_mounts_seconds), [&service, &workers] {
-        workers.runTaskInQueue([&service] { (void)service.check_mounts(); });
-    });
-    // The schedule of scans and hash jobs, and the expiry of old uploads, each minute.
-    app.getLoop()->runEvery(60.0, [&runner, &uploads, &workers] {
-        workers.runTaskInQueue([&runner, &uploads] {
-            (void)runner.schedule(now_ms());
-            (void)uploads.expire(now_ms());
-        });
-    });
-    if (!tls && !keep::is_loopback(s.listen)) {
-        LOG_WARN << "keepd listens without TLS (allow_plain_http). A TLS proxy must be in front of keepd.";
+    server::ServerOptions http_options;
+    http_options.settings = s;
+    http_options.name = "keepd";
+    http_options.end_on_signals = true;
+    auto http = server::make_web_server(
+        keep::make_api(service, *pool.value(),
+                       {s.upload_max_bytes, (std::max)(s.max_body_bytes, s.upload_chunk_bytes)}),
+        http_options);
+    if (!http) {
+        return fail("server", http.error());
     }
-    LOG_INFO << "keepd listens on " << s.listen << ":" << s.port << " as host " << self << " (" << host_uuid << ")";
-    app.run();
+    if (auto started = http.value()->start(); !started) {
+        return fail("server", started.error());
+    }
+    if (s.tls_cert.empty() && !server::is_loopback(s.listen)) {
+        log::warning("keepd listens without TLS (allow_plain_http). A TLS proxy must be in front of keepd.");
+    }
+    log::info("keepd listens on " + s.listen + ":" + std::to_string(http.value()->port()) + " as host " +
+              std::to_string(self) + " (" + host_uuid + ")");
+    serve(*http.value(), service, runner, uploads, std::chrono::seconds(s.check_mounts_seconds));
+    // The open requests use the runner, so end them first.
+    http.value().reset();
     runner.stop();
-    workers.stop();
     return 0;
 }
 

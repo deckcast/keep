@@ -237,7 +237,7 @@ keep/
 
 ## 10 Open points
 
-1. The HTTP library: decided. Keep uses Drogon (MIT) for the server and for the HTTP client of `keepctl`. The handlers in `libs/keep_server` do not use Drogon, so the tests and the benchmarks run without HTTP. When the station server needs an HTTP server, the Drogon parts can move to a core library `dc_server`. The HTTP client of `dc_net` in core stays on libcurl.
+1. The HTTP library: decided. Keep uses the connection kit of core: `dc_server` for the web server, the routes, the roles and the tokens, and `dc_client` for the requests of `keepctl`. `dc_server` uses Drogon (MIT), and `dc_client` uses libcurl. The routes in `libs/keep_server` do not use Drogon, so the tests and the benchmarks run without a network.
 2. Users: Keep has its own users in K1. When the station server has users and OpenID Connect, Keep uses the same accounts.
 3. Backups and the station server: Keep runs the backup jobs. The station plan decides if the station server also starts them and how it shows the alerts.
 4. A web client: the station plan has a web front end. It can use the Keep API for its library views, so that Keep needs no web client of its own.

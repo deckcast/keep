@@ -26,16 +26,6 @@ std::span<const std::byte> bytes(const std::string& text) {
     return {reinterpret_cast<const std::byte*>(text.data()), text.size()};
 }
 
-/// Makes the library storage of the test host an ingest storage.
-void make_ingest(KeepHost& keep) {
-    auto lease = keep.pool_->acquire();
-    auto& store = *lease.value();
-    auto storage = store.find_storage(keep.storage_).value().value();
-    storage.purposes |= assets::purpose_ingest;
-    ASSERT_TRUE(store.update_storage(storage).ok());
-    keep.pool_->mounts_changed();
-}
-
 /// Gives the base64 text of "song.flac".
 constexpr const char* song_b64 = "c29uZy5mbGFj";
 
@@ -55,7 +45,7 @@ TEST(UploadMetadata, Parse) {
 /// Two parts make the file. The upload adds an asset, a file and a verified replica.
 TEST(Uploads, TwoPartsMakeAnAsset) {
     KeepHost keep;
-    make_ingest(keep);
+    keep.permit_uploads();
     Uploads uploads(*keep.pool_, keep.host_);
     const std::string content = "0123456789abcdef";
     UploadMetadata m;
@@ -95,7 +85,7 @@ TEST(Uploads, TwoPartsMakeAnAsset) {
 /// A wrong client hash fails the upload, and the file does not stay in the library.
 TEST(Uploads, WrongHashFails) {
     KeepHost keep;
-    make_ingest(keep);
+    keep.permit_uploads();
     Uploads uploads(*keep.pool_, keep.host_);
     UploadMetadata m;
     m.filename = "song.flac";
@@ -112,7 +102,7 @@ TEST(Uploads, WrongHashFails) {
 /// terminate() and expire() end open uploads and remove their part files.
 TEST(Uploads, TerminateAndExpire) {
     KeepHost keep;
-    make_ingest(keep);
+    keep.permit_uploads();
     UploadSettings settings;
     settings.expire_ms = 1000;
     Uploads uploads(*keep.pool_, keep.host_, settings);
@@ -133,16 +123,15 @@ TEST(Uploads, TerminateAndExpire) {
     EXPECT_EQ(uploads.list(2, true).value().size(), 2U);
 }
 
-/// The upload handlers check the role, the length, the content type and the offset.
+/// The upload handlers check the length, the content type and the offset.
 TEST(UploadService, Handlers) {
     KeepHost keep;
-    make_ingest(keep);
+    keep.permit_uploads();
     UploadSettings settings;
     settings.max_size = 100;
     Uploads uploads(*keep.pool_, keep.host_, settings);
     keep.service_->attach(nullptr, &uploads);
     const std::string meta = std::string("filename ") + song_b64;
-    EXPECT_EQ(keep.service_->create_upload(keep.caller(Role::reader), "3", meta).status, 403);
     EXPECT_EQ(keep.service_->create_upload(keep.caller(Role::editor), "", meta).status, 400);
     EXPECT_EQ(keep.service_->create_upload(keep.caller(Role::editor), "101", meta).status, 413);
     auto created = keep.service_->create_upload(keep.caller(Role::editor), "3", meta);

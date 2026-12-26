@@ -72,39 +72,6 @@ Result<Role> parse_role(std::string_view text) {
     return Error{ErrorCode::invalid_argument, "Unknown role: \"" + std::string(text) + "\"."};
 }
 
-/// reader < editor < admin. A host token permits reader operations and host operations only.
-bool permits(Role have, Role need) noexcept {
-    if (need == Role::host) {
-        return have == Role::host || have == Role::admin;
-    }
-    if (have == Role::host) {
-        return need == Role::reader;
-    }
-    return static_cast<int>(have) >= static_cast<int>(need);
-}
-
-/// Maps the codes of core to HTTP statuses.
-int http_status(ErrorCode code) noexcept {
-    switch (code) {
-        case ErrorCode::invalid_argument:
-        case ErrorCode::parse: return 400;
-        case ErrorCode::not_found: return 404;
-        case ErrorCode::conflict: return 409;
-        case ErrorCode::unsupported: return 501;
-        case ErrorCode::io:
-        case ErrorCode::internal: return 500;
-    }
-    return 500;
-}
-
-/// Uses the name of the code and the message.
-json error_json(const Error& error) {
-    // The code names of the API use underscores ("not_found"), not the spaces of dc::to_string().
-    std::string code(dc::to_string(error.code));
-    std::replace(code.begin(), code.end(), ' ', '_');
-    return json{{"code", std::move(code)}, {"message", error.message}};
-}
-
 /// Parses the names 1 to 7.
 Result<assets::AssetKind> parse_asset_kind(std::string_view text) {
     return parse_enum<assets::AssetKind>(text, 1, 7, "asset kind");

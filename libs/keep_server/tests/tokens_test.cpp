@@ -32,8 +32,8 @@ protected:
         ASSERT_TRUE(connection.ok()) << connection.error().message;
         db_ = std::move(connection).value();
         if (GetParam() != dc::db::Backend::sqlite) {
-            for (const char* table :
-                 {"keep_job", "keep_upload", "keep_token", "dc_schema_version", "dc_module_version", "dc_change"}) {
+            for (const char* table : {"keep_job", "keep_upload", "keep_token", "server_token", "dc_schema_version",
+                                      "dc_module_version", "dc_change"}) {
                 auto dropped = db_->execute(dc::db::test::drop_sql(GetParam(), table));
                 ASSERT_TRUE(dropped.ok()) << table << ": " << dropped.error().message;
             }
@@ -45,25 +45,16 @@ protected:
     std::unique_ptr<dc::db::Connection> db_;  ///< The connection.
 };
 
-/// The SHA-256 of a known text.
-TEST(Sha256, KnownValue) {
-    EXPECT_EQ(dc::keep::sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-}
-
-/// A new token has the prefix, checks as its role, and the database keeps only its hash.
-TEST_P(Tokens, CreateAndCheck) {
+/// A token of Keep has the prefix "keep_" and keeps its role.
+TEST_P(Tokens, Create) {
     auto secret = dc::keep::create_token(*db_, "Editor 1", Role::editor);
     ASSERT_TRUE(secret.ok()) << secret.error().message;
     EXPECT_TRUE(secret.value().starts_with("keep_"));
-    EXPECT_EQ(secret.value().size(), 5U + 64U);
-    auto info = dc::keep::check_token(*db_, secret.value());
+    auto info = dc::keep::token_store().find(*db_, secret.value());
     ASSERT_TRUE(info.ok()) << info.error().message;
     EXPECT_EQ(info.value().name, "Editor 1");
-    EXPECT_EQ(info.value().role, Role::editor);
-    EXPECT_FALSE(info.value().host.has_value());
-    EXPECT_GT(info.value().last_used_ms, 0);
-    EXPECT_EQ(dc::keep::check_token(*db_, "keep_wrong").error().code, ErrorCode::not_found);
-    EXPECT_EQ(dc::keep::check_token(*db_, "").error().code, ErrorCode::not_found);
+    EXPECT_EQ(info.value().role, "editor");
+    EXPECT_EQ(info.value().subject, 0);
 }
 
 /// A host token needs a host and keeps it.
@@ -71,22 +62,46 @@ TEST_P(Tokens, HostToken) {
     EXPECT_EQ(dc::keep::create_token(*db_, "Engine", Role::host).error().code, ErrorCode::invalid_argument);
     auto secret = dc::keep::create_token(*db_, "Engine", Role::host, 7);
     ASSERT_TRUE(secret.ok()) << secret.error().message;
-    auto info = dc::keep::check_token(*db_, secret.value());
-    ASSERT_TRUE(info.ok());
-    EXPECT_EQ(info.value().host, std::optional<dc::assets::HostId>(7));
+    EXPECT_EQ(dc::keep::token_store().find(*db_, secret.value()).value().subject, 7);
 }
 
-/// A revoked token does not check, and the list shows it as revoked.
-TEST_P(Tokens, Revoke) {
-    auto secret = dc::keep::create_token(*db_, "Reader", Role::reader).value();
-    const auto id = dc::keep::check_token(*db_, secret).value().id;
-    ASSERT_TRUE(dc::keep::revoke_token(*db_, id).ok());
-    EXPECT_EQ(dc::keep::check_token(*db_, secret).error().code, ErrorCode::not_found);
-    EXPECT_EQ(dc::keep::revoke_token(*db_, id + 1000).error().code, ErrorCode::not_found);
-    auto all = dc::keep::tokens(*db_);
-    ASSERT_TRUE(all.ok());
-    ASSERT_EQ(all.value().size(), 1U);
-    EXPECT_TRUE(all.value()[0].revoked);
+/// The tokens of version 2 of the schema work after the update, and an upload stays with its token.
+TEST_P(Tokens, OldTokens) {
+    // Runs a statement and shows its error.
+    const auto run = [this](std::string_view sql, std::initializer_list<dc::db::Value> values = {}) {
+        auto ran = db_->run(sql, values);
+        ASSERT_TRUE(ran.ok()) << sql << ": " << ran.error().message;
+    };
+    // Go back to version 2: the tables are the same, and the tokens are in keep_token.
+    ASSERT_TRUE(dc::keep::create_token(*db_, "Other", Role::reader).ok());
+    run("UPDATE dc_module_version SET version = 2 WHERE module = 'keep'");
+    const char* insert_token =
+        "INSERT INTO keep_token (name, token_hash, token_role, host_id, created_ms, revoked) VALUES (?, ?, ?, ?, 5, ?)";
+    using dc::s64;
+    run(insert_token, {"Old editor", dc::server::token_hash("keep_editor"), s64{2}, nullptr, s64{0}});
+    run(insert_token, {"Old engine", dc::server::token_hash("keep_engine"), s64{4}, s64{7}, s64{0}});
+    run(insert_token, {"Old admin", dc::server::token_hash("keep_admin"), s64{3}, nullptr, s64{1}});
+    run("INSERT INTO keep_upload (uuid, storage_id, upload_length, upload_state, token_id, created_ms, updated_ms) "
+        "SELECT 'u-1', 1, 10, 1, id, 1, 1 FROM keep_token WHERE name = 'Old engine'");
+
+    auto installed = dc::keep::install_keep_schema(*db_);
+    ASSERT_TRUE(installed.ok()) << installed.error().message;
+    const auto store = dc::keep::token_store();
+    auto editor = store.find(*db_, "keep_editor");
+    ASSERT_TRUE(editor.ok()) << editor.error().message;
+    EXPECT_EQ(editor.value().name, "Old editor");
+    EXPECT_EQ(editor.value().role, "editor");
+    EXPECT_EQ(editor.value().created_ms, 5);
+    auto engine = store.find(*db_, "keep_engine");
+    ASSERT_TRUE(engine.ok()) << engine.error().message;
+    EXPECT_EQ(engine.value().role, "host");
+    EXPECT_EQ(engine.value().subject, 7);
+    EXPECT_EQ(store.find(*db_, "keep_admin").error().code, ErrorCode::not_found);
+    EXPECT_EQ(store.list(*db_).value().size(), 4U);
+    auto upload = db_->query("SELECT token_id FROM keep_upload WHERE uuid = 'u-1'");
+    ASSERT_TRUE(upload.ok()) << upload.error().message;
+    ASSERT_EQ(upload.value().rows.size(), 1U);
+    EXPECT_EQ(std::get<s64>(upload.value().rows[0][0]), engine.value().id);
 }
 
 INSTANTIATE_TEST_SUITE_P(Backends, Tokens, dc::assets::test::all_backends(), dc::assets::test::backend_name);

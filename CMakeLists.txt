@@ -27,10 +27,11 @@ set(DC_BUILD_TESTS OFF)
 set(DC_BUILD_BENCHMARKS OFF)
 set(DC_BUILD_EXAMPLES OFF)
 set(DC_BUILD_UI OFF)
-# Only the core libraries that Keep uses. CMake adds the libraries that they need (dc_assets adds dc_db).
-set(DC_LIBRARIES "assets")
+# Only the core libraries that Keep uses. CMake adds the libraries that they need (dc_assets adds dc_db,
+# and dc_server adds dc_client and dc_net).
+set(DC_LIBRARIES "assets;server")
 set(DC_WITH_FFMPEG OFF)
-set(DC_WITH_NET OFF)
+set(DC_WITH_SERVER ${KEEP_BUILD_SERVER})
 add_subdirectory(external/core EXCLUDE_FROM_ALL)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake" "${PROJECT_SOURCE_DIR}/external/core/cmake")

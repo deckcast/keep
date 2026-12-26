@@ -36,9 +36,12 @@ An error has an HTTP status and this body:
 | `invalid_argument`, `parse` | 400 | A parameter, an ID in the path or the body is not correct. |
 | `not_found` | 404 | The object does not exist, or no replica of the file is readable. |
 | `conflict` | 409 | The operation conflicts with the data, or no database connection was free for 10 s. |
+| `method_not_allowed` | 405 | The path does not have this method. The header `Allow` has the methods. |
+| `too_large` | 413 | The body is larger than the limit of the server. |
 | `range_not_satisfiable` | 416 | The `Range` starts after the end of the file. The body has `size`. |
 | `unsupported` | 501 | The operation comes in a later phase (for example, the download of a bundle). |
 | `io`, `internal` | 500 | A disk or database error. |
+| `unavailable` | 503 | The server has too many requests, or no database connection was free for the check of the token. Try again after the time in `Retry-After`. |
 
 ## 4 Endpoints
 

@@ -117,7 +117,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache pkg-config zlib1g-dev libssl-dev \
-            libdrogon-dev libjsoncpp-dev uuid-dev libbrotli-dev libyaml-cpp-dev libhiredis-dev libsqlite3-dev \
+            libdrogon-dev libcurl4-openssl-dev libjsoncpp-dev uuid-dev libbrotli-dev libyaml-cpp-dev libhiredis-dev libsqlite3-dev \
             libpq-dev libmariadb-dev unixodbc-dev tdsodbc libfbclient2
           # The tdsodbc package registers the driver as "FreeTDS". Register it when it did not.
           if ! odbcinst -q -d -n FreeTDS > /dev/null 2>&1; then

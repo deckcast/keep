@@ -40,7 +40,9 @@ The options `--server URL` and `--token TOKEN` replace these variables. Without 
 
 The exit status is 0 when the server gives a 2xx status. It is 1 for other statuses and when the server cannot be reached, and 2 for a usage error.
 
-`keepctl download` keeps the full response in memory. Use it for tests and small files. Streamed downloads come with the download helpers of core phase A6.
+`keepctl download` writes each block of a whole file to the disk when it arrives. The data goes to `OUT.part`, which becomes `OUT` when all the data is there. A download with `--range` keeps the part in memory.
+
+`keepctl` uses the proxy settings of the environment (`http_proxy`, `https_proxy`). Put the name of the server in `no_proxy` to connect without the proxy.
 
 ## 3 Uploads
 

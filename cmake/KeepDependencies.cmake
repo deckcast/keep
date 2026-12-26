@@ -47,16 +47,3 @@ endif()
 if(NOT TARGET nlohmann_json::nlohmann_json)
   find_package(nlohmann_json 3.11 CONFIG REQUIRED)
 endif()
-
-# OpenSSL gives SHA-256 for the token hashes of keep_server.
-find_package(OpenSSL REQUIRED)
-
-# Drogon is the HTTP and WebSocket framework of keepd and keepctl (MIT). With vcpkg it comes from
-# vcpkg.json. Without vcpkg, install it with the system package manager (libdrogon-dev on Debian
-# and Ubuntu) or set KEEP_BUILD_SERVER=OFF to build only the libraries.
-if(KEEP_BUILD_SERVER)
-  find_package(Drogon CONFIG QUIET)
-  if(NOT Drogon_FOUND)
-    message(FATAL_ERROR "Drogon not found. Use a vcpkg preset, install Drogon, or set KEEP_BUILD_SERVER=OFF.")
-  endif()
-endif()

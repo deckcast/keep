@@ -38,29 +38,11 @@ TEST(Range, Outside) {
     EXPECT_EQ(parse_range("bytes=-1", 0).error().code, ErrorCode::conflict);
 }
 
-/// Roles: admin permits all; a host token permits reads and host operations only.
-TEST(Roles, Permits) {
+/// The names of the roles are known, and other names are refused.
+TEST(Roles, Parse) {
     using dc::keep::Role;
-    EXPECT_TRUE(dc::keep::permits(Role::admin, Role::editor));
-    EXPECT_TRUE(dc::keep::permits(Role::admin, Role::host));
-    EXPECT_TRUE(dc::keep::permits(Role::editor, Role::reader));
-    EXPECT_FALSE(dc::keep::permits(Role::reader, Role::editor));
-    EXPECT_TRUE(dc::keep::permits(Role::host, Role::reader));
-    EXPECT_TRUE(dc::keep::permits(Role::host, Role::host));
-    EXPECT_FALSE(dc::keep::permits(Role::host, Role::editor));
-    EXPECT_FALSE(dc::keep::permits(Role::editor, Role::host));
     EXPECT_EQ(dc::keep::parse_role("editor").value(), Role::editor);
     EXPECT_FALSE(dc::keep::parse_role("root").ok());
-}
-
-/// Error codes map to HTTP statuses, and the body names the code.
-TEST(Errors, Status) {
-    EXPECT_EQ(dc::keep::http_status(ErrorCode::not_found), 404);
-    EXPECT_EQ(dc::keep::http_status(ErrorCode::conflict), 409);
-    EXPECT_EQ(dc::keep::http_status(ErrorCode::parse), 400);
-    const json body = dc::keep::error_json(dc::Error{ErrorCode::not_found, "No."});
-    EXPECT_EQ(body.at("code"), "not_found");
-    EXPECT_EQ(body.at("message"), "No.");
 }
 
 /// A storage goes to JSON and back with the same fields.

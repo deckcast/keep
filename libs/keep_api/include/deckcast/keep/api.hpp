@@ -3,8 +3,8 @@
 #pragma once
 
 /// @file
-/// The types of the Keep HTTPS API and their JSON forms: the objects of dc_assets, errors, roles
-/// and byte ranges. keepd, keepctl and the client use them. See docs/api.md.
+/// The types of the Keep HTTPS API and their JSON forms: the objects of dc_assets, roles and
+/// byte ranges. dc_client has the form of an error. keepd, keepctl and the client use them. See docs/api.md.
 
 #include <deckcast/assets/store.hpp>
 #include <deckcast/assets/types.hpp>
@@ -39,15 +39,6 @@ enum class Role : u8 {
 
 /// Reads a role name. An unknown name gives ErrorCode::invalid_argument.
 [[nodiscard]] Result<Role> parse_role(std::string_view text);
-
-/// Tells if a token with the role can do what the needed role permits.
-[[nodiscard]] bool permits(Role have, Role need) noexcept;
-
-/// Gives the HTTP status of an error code: 400, 404, 409, 501 or 500.
-[[nodiscard]] int http_status(ErrorCode code) noexcept;
-
-/// Gives the JSON body of an error: {"code": "not_found", "message": "..."}.
-[[nodiscard]] nlohmann::json error_json(const Error& error);
 
 /// Reads an asset kind name, for example "video".
 [[nodiscard]] Result<assets::AssetKind> parse_asset_kind(std::string_view text);

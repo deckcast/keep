@@ -10,6 +10,8 @@
     "benchmark",
     "gtest",
     "blake3",
+    "curl",
+    "zlib",
     {
       "name": "sqlite3",
       "features": [

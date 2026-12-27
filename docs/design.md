@@ -1,6 +1,6 @@
 # DeckCast Keep design
 
-Status: draft. Phase K1 is in review.
+Status: phases K1 and K2 are done. The desktop client, copy plans, object storage and backups are not ready. See [section 9](#9-phases).
 
 DeckCast Keep is the asset server of the DeckCast suite, and its management client. Keep finds, sends, receives and catalogues audio, video and other asset files that are on many storages: NAS shares, disks of playout servers, engine caches and S3 object storage. Keep also runs the scheduled backups of the station database and its assets. Keep uses the core library `dc_assets`, which implements the [asset storage specification](https://github.com/deckcast/core/blob/main/docs/specs/asset-storage.md) of core. Read that specification first: this document uses its terms (host, storage, mount, asset, file, replica, resolve).
 
@@ -38,7 +38,7 @@ flowchart LR
     CLI["keepctl (command line)"]
     ENGINE["Playout engines<br/>radio, Roll (TV)"]
     STATION["Station server"]
-    FLOOR["Floor, Air, Label, Ripper"]
+    FLOOR["Floor, Air, Label, Dub"]
 
     API -- "dc_assets over dc_db" --> DB
     JOBS --> NAS
@@ -56,7 +56,7 @@ flowchart LR
 | Command line | `keepctl` | The same operations as the client, for scripts and for a NAS shell. |
 | Library | `libs/keep_api` | The API types, the JSON forms and the HTTP client, shared by the client and `keepctl`. |
 
-The programs of the suite that can mount the storages (Floor, Air, Label, Ripper) do not need Keep: they resolve files with `dc_assets` directly. Keep serves the hosts that cannot mount a storage, and it does the cataloguing work for all hosts.
+The programs of the suite that can mount the storages (Floor, Air, Label, Dub) do not need Keep: they resolve files with `dc_assets` directly. Keep serves the hosts that cannot mount a storage, and it does the cataloguing work for all hosts.
 
 ## 3 Deployment
 

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Runs the CI jobs again that GitHub cancelled because no runner was free (usually the macOS job). A job that ran and
+# failed does not run again. See "Jobs that get no runner" in docs/ci.md of deckcast/.github.
+#
+# This workflow can write to the actions of the repository, so it must not check out or run code of the CI run.
+name: Retry lost jobs
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: deckcast/.github/actions/retry-lost-jobs@main
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
